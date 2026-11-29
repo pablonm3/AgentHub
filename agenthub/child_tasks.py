@@ -73,7 +73,7 @@ class ChildTasks:
 
     def _receiver(self, parent: dict, to: str) -> dict:
         """The AI user named by handle, name or id in any case; never the asker itself or Pablo (AC6)."""
-        others = [u for u in self.db.users() if u["kind"] == "ai" and u["id"] != parent["ai_user_id"]]
+        others = self.db.other_ai_users(parent["ai_user_id"])
         wanted = _key(to)
         for user in others:
             if wanted and wanted in (_key(user["handle"]), _key(user["name"]), _key(user["id"])):

@@ -8,6 +8,7 @@ import AddTicketForm, { NewProjectFields } from './AddTicketForm'
 import App from './App'
 import Board from './Board'
 import DescriptionField from './DescriptionField'
+import { KnowledgeFileEditor, editorKey } from './KnowledgeBases'
 import NewTaskForm from './NewTaskForm'
 import SettingsPage from './SettingsPage'
 import TaskDialog from './TaskDialog'
@@ -18,6 +19,7 @@ import {
   getState,
   loadActivity,
   loadBoot,
+  loadKnowledge,
   loadTaskDetail,
   loadTasks,
   loadTicketDetail,
@@ -203,6 +205,7 @@ const answers: Record<string, unknown> = {
     items: [{ comment: comments[1], ticket: { id: 1, key: 'AH-1', title: 'Add retries' }, ai_user_id: 'engineer', task_id: 3 }],
     unseen: 2,
   },
+  'GET /api/knowledge': { knowledge: { data_scientist: ['methods.md'], engineer: [], devops: ['sudo.md', 'server_work.md'] } },
 }
 
 const calls: Array<{ method: string; url: string; contentType: string | null }> = []
@@ -348,6 +351,70 @@ describe('views rendered from contract-shaped data', () => {
     const settings = text(renderToStaticMarkup(<SettingsPage />))
     expect(settings).toContain('You are the engineer.')
     expect(settings).toContain('Logged in')
+  })
+})
+
+describe('knowledge bases in Settings', () => {
+  const devops = boot.users[3]
+  const file = { user_id: 'devops', name: 'sudo.md', content: 'Ask Pablo before each sudo command.' }
+
+  it('lists the files of each AI user\'s knowledge base, and none for Pablo', async () => {
+    await loadKnowledge()
+    const html = renderToStaticMarkup(<SettingsPage />)
+    const page = text(html)
+    expect(page).toContain('Knowledge bases')
+    for (const name of ['methods.md', 'sudo.md', 'server_work.md', 'No files yet.']) expect(page).toContain(name)
+    const cards = html.match(/aria-label="Knowledge base of [^"]*"/g) ?? []
+    expect(cards).toEqual([
+      'aria-label="Knowledge base of Data Scientist"',
+      'aria-label="Knowledge base of Engineer"',
+      'aria-label="Knowledge base of DevOps"',
+    ])
+    expect(page).toContain("the AI users' role prompts and knowledge bases, and the Claude login")
+    expect(page).toContain("The other AI users see it as this AI user's role")
+  })
+
+  const editor = (props: Partial<Parameters<typeof KnowledgeFileEditor>[0]>) =>
+    renderToStaticMarkup(
+      <KnowledgeFileEditor
+        user={devops}
+        file={file}
+        note={null}
+        onNote={() => {}}
+        onDirtyChange={() => {}}
+        onWritten={() => {}}
+        onClose={() => {}}
+        {...props}
+      />,
+    )
+
+  it('opens a file in an 8-line editor with Save, Close and Delete', () => {
+    const html = editor({})
+    expect(html).toMatch(/<textarea[^>]*rows="8"[^>]*>Ask Pablo before each sudo command.<\/textarea>/)
+    const page = text(html)
+    for (const s of ['sudo.md', 'Save', 'Close', 'Delete']) expect(page).toContain(s)
+    expect(page).not.toContain('Create')
+  })
+
+  it('opens a new file with a name field and Create', () => {
+    const html = editor({ file: null })
+    expect(html).toContain('placeholder="name.md"')
+    const page = text(html)
+    for (const s of ['File name', 'Content', 'Create', 'Close']) expect(page).toContain(s)
+    expect(page).not.toContain('Delete')
+  })
+
+  it('shows that a change was saved but not pushed', () => {
+    const warning = 'The change is saved in the private folder, but was not pushed: remote refused'
+    const html = editor({ note: { ok: false, text: warning } })
+    expect(html).toMatch(/role="status"[^>]*>The change is saved in the private folder, but was not pushed: remote refused</)
+  })
+
+  it('mounts a fresh editor on every read, also of the file already open', () => {
+    // AC2: clicking the open file again re-reads it, and the new key drops the old draft
+    const opened = { kind: 'file', file } as const
+    expect(editorKey(opened, 1)).not.toBe(editorKey(opened, 2))
+    expect(editorKey({ kind: 'new' }, 3)).toBe(editorKey(null, 3))
   })
 })
 

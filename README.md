@@ -19,14 +19,14 @@ the run's gates reach Pablo as comments.
 | path | what it is |
 |---|---|
 | `agenthub/` | the web server (FastAPI + SQLite): tickets, comments, tasks, AI turns, Activity, harness runs, reports |
-| `agenthub/prompts/` | the AI users' rules, their starting role prompts, and the first-message templates |
+| `agenthub/prompts/` | the AI users' rules, their starting role prompts, the first-message templates, and the texts that open the knowledge-base and other-AI-users sections of their instructions |
 | `agenthub/tests/` | pytest suite with a fake `claude` and a fake `gh`; `serve_fake.py` starts the app in fake mode |
 | `web/` | the UI (React, Vite, TypeScript), built to `web/dist` and served by the server |
 | `harness/`, `workflows/`, `skills/general/`, `agentmds/GENERAL.md`, `docs/WORKFLOW_SPEC.md`, `observability/otel.env` | the harness copy: orchestrator, workflows `feature-v1`, `regression-v1` and `research-v1`, the harness skills and rules |
 | `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
-| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills. Its `README.md` describes it. Nothing of it is tracked here |
+| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`). Its `README.md` describes it. Nothing of it is tracked here |
 | `prototype/Main.dc.html` | the interface prototype the UI follows (a claude.ai Design artboard; it does not render on its own) |
 | `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees) |
 

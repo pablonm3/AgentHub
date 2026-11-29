@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -23,8 +24,10 @@ from harness.link import _symlink
 from harness.observability import Observability
 
 from .config import Config
+from .knowledge import knowledge_dir, knowledge_files, read_text
 
 PROMPTS = Path(__file__).parent / "prompts"
+LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\r?\n)+")
 TURN_STATUSES = ("waiting_on_user", "done", "waiting_on_child")  # waiting_on_child is stored as waiting_on_user
 
 TURN_SCHEMA = {
@@ -83,14 +86,28 @@ class Sessions:
         self._login: tuple[float, dict] | None = None
 
     # ------------------------------------------------------------ prompts
-    def compose_system_prompt(self, ai_user: dict) -> str:
-        """Rules + private/agents.md + role prompt, fixed when the task is created (AC2)."""
+    def compose_system_prompt(self, ai_user: dict, other_ai_users: list[dict]) -> str:
+        """Rules + private/agents.md + role prompt + the other AI users + the knowledge base, fixed when
+        the task is created (AC2). The knowledge base is last: a file's own headings must not run into a
+        later section."""
         parts = [(PROMPTS / "ai_user_rules.md").read_text().strip()]
         agents_md = self.config.private_dir / "agents.md"
         if agents_md.is_file():
             parts.append("# The private folder (private/agents.md)\n\n" + agents_md.read_text().strip())
         parts.append(f"# Your role: {ai_user['name']}\n\n" + (ai_user.get("prompt") or "").strip())
+        parts.append(_other_ai_users_section(other_ai_users))
+        parts.append(self._knowledge_section(ai_user))
         return "\n\n".join(parts) + "\n"
+
+    def _knowledge_section(self, ai_user: dict) -> str:
+        """The AI user's own folder and the content of every file in it, each under its file name."""
+        private = self.config.private_dir
+        folder = knowledge_dir(private, ai_user["id"])
+        intro = (PROMPTS / "knowledge_base.md").read_text().strip().replace("{folder}", str(folder))
+        files = knowledge_files(private, ai_user["id"])
+        if not files:
+            return intro + "\n\nIt held no files when this task started."
+        return "\n\n".join([intro, *(_titled(f"## {p.name}", _without_blank_edges(read_text(p))) for p in files)])
 
     # ------------------------------------------------------------ files of a task
     def task_dir(self, task_id: int) -> Path:
@@ -263,6 +280,32 @@ class Sessions:
         out["logged_in"] = True
         out["detail"] = "logged in"
         return out
+
+
+def _other_ai_users_section(others: list[dict]) -> str:
+    """Each other AI user by name and handle, with its role prompt quoted, since that prompt addresses it."""
+    if not others:
+        return "# The other AI users\n\nAgentHub has no other AI user at the moment, so there is nobody to give a task to."
+    intro = (PROMPTS / "other_ai_users.md").read_text().strip()
+    entries = [
+        f"## {u['name']} (`--to {u['handle']}`)\n\n" + _quoted((u.get("prompt") or "").strip() or "(no role prompt in Settings)")
+        for u in others
+    ]
+    return "\n\n".join([intro, *entries])
+
+
+def _quoted(text: str) -> str:
+    # child_tasks._quote does the same; sessions cannot import it (child_tasks imports tasks, which imports sessions)
+    return "\n".join(f"> {line}" if line else ">" for line in text.strip().splitlines())
+
+
+def _titled(heading: str, body: str) -> str:
+    return f"{heading}\n\n{body}" if body else heading
+
+
+def _without_blank_edges(text: str) -> str:
+    """The text without its leading and trailing blank lines; the lines between are kept as they are."""
+    return LEADING_BLANK_LINES.sub("", text).rstrip()
 
 
 def _expired(expires_at: object) -> bool:

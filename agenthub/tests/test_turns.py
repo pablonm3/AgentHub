@@ -206,3 +206,92 @@ def test_an_edited_role_prompt_reaches_tasks_started_afterwards(app, env):
     app.wait_task(after["id"])
     systems = [_arg(c, "--append-system-prompt") for c in _launches(env)]
     assert "haiku form" not in systems[0] and "haiku form" in systems[1]
+
+
+# ---------------------------------------------------------------- the other AI users in the instructions
+
+
+def _section(system: str, heading: str) -> str:
+    """One `# ` section of the instructions, up to the next line that starts with `# `."""
+    lines = system.splitlines()
+    start = lines.index(f"# {heading}")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("# ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _entries(section: str) -> list[str]:
+    # role prompts are quoted, so every `## ` line of the section is an entry
+    return [line[3:] for line in section.splitlines() if line.startswith("## ")]
+
+
+def _others_of(app, env, user_id: str, message: str = "work") -> str:
+    """"The other AI users" of a new task of that AI user."""
+    task = app.post("/api/tasks", {"ai_user_id": user_id, "message": message, "model": "opus"})
+    app.wait_task(task["id"])
+    call = next(c for c in _launches(env) if c["env"]["AGENTHUB_TASK_ID"] == str(task["id"]))
+    return _section(_arg(call, "--append-system-prompt"), "The other AI users")
+
+
+def test_each_task_lists_the_other_ai_users_with_their_roles(app, env):
+    # Constraint: AC15 — every other AI user by name, with its role as Settings holds it; not itself, not Pablo.
+    # Input: one task of each AI user, with the seeded users and role prompts.
+    # Expected output: the section's entries are the two other AI users with their handles, in the order of
+    #                  Settings; under each, every line of its stored role prompt, quoted; the opening text says
+    #                  the session can give them tasks and names the command.
+    users = [u for u in app.get("/api/bootstrap")["users"] if u["kind"] == "ai"]
+    for me in users:
+        section = _others_of(app, env, me["id"])
+        others = [u for u in users if u["id"] != me["id"]]
+        assert _entries(section) == [f"{u['name']} (`--to {u['handle']}`)" for u in others]
+        for other in others:
+            for line in other["prompt"].splitlines():
+                assert (f"> {line}" if line else ">") in section.splitlines()
+        flowing = " ".join(section.split())
+        assert "You can give a task to any of them" in flowing and "agenthub task create --to" in flowing
+        assert not any(me["name"] in entry or "Pablo" in entry for entry in _entries(section))
+
+
+def test_a_changed_role_shows_in_tasks_started_afterwards(app, env):
+    # Constraint: AC16 (role changed in Settings); a task already started keeps its instructions.
+    # Input: an Engineer task; DevOps's role prompt changed through the Settings route; a second message to the
+    #        first task; a second Engineer task.
+    # Expected output: both turns of the first task show DevOps's old role; the second task shows the new one only.
+    old = app.hub.db.user("devops")["prompt"]
+    first = app.post("/api/tasks", {"ai_user_id": "engineer", "message": "one", "model": "opus"})
+    app.wait_task(first["id"])
+    app.patch("/api/users/devops", {"prompt": "You are DevOps. marker-role-v2."})
+    app.post(f"/api/tasks/{first['id']}/messages", {"text": "again"})
+    app.wait_task(first["id"])
+    second = _others_of(app, env, "engineer")
+    turns = [_section(_arg(c, "--append-system-prompt"), "The other AI users")
+             for c in _launches(env) if c["env"]["AGENTHUB_TASK_ID"] == str(first["id"])]
+    assert len(turns) == 2
+    for section in turns:
+        assert f"> {old}" in section and "marker-role-v2" not in section
+    assert "> You are DevOps. marker-role-v2." in second and old not in second
+
+
+def test_added_renamed_and_removed_ai_users_show_in_the_next_task(app, env):
+    # Constraint: AC16 (users added, renamed, removed) — the list is the stored users, with no change of the code.
+    # Input: in the users table, an AI user QA is added, DevOps renamed to Ops with a new handle, the Data
+    #        Scientist removed; then an Engineer task.
+    # Expected output: the entries are exactly Ops and QA with their new handles and roles; no DevOps, no Data Scientist.
+    db = app.hub.db
+    db.run("INSERT INTO users (id, name, kind, handle, initials, color, prompt) VALUES"
+           " ('qa', 'QA', 'ai', 'QA', 'QA', '#336699', 'You are QA. marker-qa.')")
+    db.run("UPDATE users SET name = 'Ops', handle = 'Ops', prompt = 'You are Ops. marker-ops.' WHERE id = 'devops'")
+    db.run("DELETE FROM users WHERE id = 'data_scientist'")
+    section = _others_of(app, env, "engineer")
+    assert _entries(section) == ["Ops (`--to Ops`)", "QA (`--to QA`)"]
+    assert "> You are Ops. marker-ops." in section and "> You are QA. marker-qa." in section
+    assert "DevOps" not in section and "Data Scientist" not in section
+
+
+def test_the_only_ai_user_left_is_told_there_is_nobody_to_ask(app, env):
+    # Constraint: AC15, edge — with no other AI user the section says so and lists nobody.
+    # Input: every AI user but the Engineer removed from the users table; an Engineer task.
+    # Expected output: the section is its heading and the one line saying there is nobody to give a task to.
+    app.hub.db.run("DELETE FROM users WHERE id IN ('data_scientist', 'devops')")
+    assert _others_of(app, env, "engineer") == (
+        "# The other AI users\n\nAgentHub has no other AI user at the moment, so there is nobody to give a task to.\n"
+    )

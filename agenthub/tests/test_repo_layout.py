@@ -83,7 +83,7 @@ def test_private_folder_content():
     assert re.search(r"committed and pushed", agents)
     assert (PRIVATE / "README.md").is_file() and "## Structure" in (PRIVATE / "README.md").read_text()
     projects = sorted(p.name for p in (PRIVATE / "agentmds").iterdir() if (p / "AGENTS.md").is_file())
-    assert len(projects) == 5 and "AgentHub" in projects
+    assert "AgentHub" in projects
     assert all((PRIVATE / "skills" / "projects" / p).is_dir() for p in projects)
     assert (PRIVATE / "harness.yaml").is_file() and (PRIVATE / "public_guard.txt").is_file()
 

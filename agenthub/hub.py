@@ -9,6 +9,7 @@ from .config import Config
 from .db import Database
 from .events import Events
 from .harness_bridge import HarnessBridge
+from .knowledge import Knowledge
 from .private_sync import PrivateSync
 from .projects import Projects
 from .reports import Reports
@@ -29,6 +30,7 @@ class Hub:
         self.usage = Usage(self)
         self.sessions = Sessions(config)
         self.private = PrivateSync(config.private_dir)
+        self.knowledge = Knowledge(self)
         self.projects = Projects(self)
         self.reports = Reports(self)
         self.tasks = Tasks(self)

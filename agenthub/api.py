@@ -128,6 +128,28 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
         hub.events.publish("users")
         return hub.db.user(user_id)
 
+    # ------------------------------------------------------------ knowledge bases
+    # `{name:path}` hands a name with a folder part to the knowledge base's own name rule instead of the router's 404
+    @app.get("/api/knowledge")
+    def list_knowledge():
+        return {"knowledge": hub.knowledge.all()}
+
+    @app.get("/api/knowledge/{user_id}/{name:path}")
+    def read_knowledge_file(user_id: str, name: str):
+        return hub.knowledge.read(user_id, name)
+
+    @app.post("/api/knowledge/{user_id}")
+    def create_knowledge_file(user_id: str, body: dict = Body(...)):
+        return hub.knowledge.create(user_id, str(body.get("name") or ""), body.get("content"))
+
+    @app.patch("/api/knowledge/{user_id}/{name:path}")
+    def save_knowledge_file(user_id: str, name: str, body: dict = Body(...)):
+        return hub.knowledge.save(user_id, name, body.get("content"))
+
+    @app.delete("/api/knowledge/{user_id}/{name:path}")
+    def delete_knowledge_file(user_id: str, name: str):
+        return hub.knowledge.delete(user_id, name)
+
     # ------------------------------------------------------------ tickets and comments
     @app.get("/api/tickets")
     def list_tickets():

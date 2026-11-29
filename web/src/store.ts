@@ -44,6 +44,8 @@ export interface AppState {
   notices: Notice[]
   /** Server clock minus browser clock, applied to the live timers. */
   clockOffset: number
+  /** The file names of each AI user's knowledge base, by user id; null until loaded. */
+  knowledge: Record<string, string[]> | null
 }
 
 function tabFromHash(): Tab {
@@ -66,6 +68,7 @@ let state: AppState = {
   taskDetail: null,
   notices: [],
   clockOffset: 0,
+  knowledge: null,
 }
 
 const listeners = new Set<() => void>()
@@ -281,6 +284,17 @@ export const loadTaskDetail = serial(async () => {
   }
 })
 
+// Not polled: Settings loads it when it opens, and the `knowledge` event covers every change.
+export const loadKnowledge = serial(async () => {
+  try {
+    const { knowledge } = await api.knowledge()
+    setState({ knowledge })
+    markOnline()
+  } catch (err) {
+    markOfflineIfUnreachable(err)
+  }
+})
+
 function loadAll(): void {
   void loadTickets()
   void loadTasks()
@@ -299,6 +313,7 @@ const TOPIC_LOADERS: Record<ServerEvent['topic'], Array<() => Promise<void>>> = 
   users: [loadBoot],
   projects: [loadBoot],
   usage: [loadBoot],
+  knowledge: [loadKnowledge],
 }
 
 function loadersFor(topics: Iterable<ServerEvent['topic']>): Set<() => Promise<void>> {
