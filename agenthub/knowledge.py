@@ -89,16 +89,8 @@ class Knowledge:
     def create(self, user_id: str, name: str, content: object) -> dict:
         user, path = self._checked(user_id, name)
         text = _text(content)
-        taken = HubError(f"{user['name']} already has a file named {name}; open it to change it", 409)
         with _refused_on_os_error(user, name, "written"):
-            if path.is_symlink() or path.exists():
-                if is_knowledge_file(path):
-                    raise taken
-                raise HubError(
-                    f"{_shown(name)} cannot be created: something that is not a knowledge-base file is in the way"
-                    f" in the folder of {user['name']}",
-                    409,
-                )
+            _refuse_if_taken(user, path, name)
             # a regular file where a folder should be fails here, with the file system's reason
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -106,7 +98,7 @@ class Knowledge:
                 with open(path, "x", encoding="utf-8", newline="") as f:
                     f.write(text)
             except FileExistsError:
-                raise taken
+                raise _already_exists(user, name)
         return {"user_id": user["id"], "name": name, "content": text, **self._pushed(user, f"add {name}")}
 
     def save(self, user_id: str, name: str, content: object) -> dict:
@@ -149,6 +141,23 @@ class Knowledge:
         if sync.error:
             return {"warning": f"The change is saved in the private folder, but was not pushed: {sync.error}"}
         return {}
+
+
+def _already_exists(user: dict, name: str) -> HubError:
+    return HubError(f"{user['name']} already has a file named {name}; open it to change it", 409)
+
+
+def _refuse_if_taken(user: dict, path: Path, name: str) -> None:
+    """Raises when a knowledge-base file, or anything else, already sits at the path of a file to create."""
+    if not (path.is_symlink() or path.exists()):
+        return
+    if is_knowledge_file(path):
+        raise _already_exists(user, name)
+    raise HubError(
+        f"{_shown(name)} cannot be created: something that is not a knowledge-base file is in the way"
+        f" in the folder of {user['name']}",
+        409,
+    )
 
 
 def _text(content: object) -> str:
