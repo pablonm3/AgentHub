@@ -25,9 +25,9 @@ Non-interactive when the invocation names them.
    - none: every case is `blocked` with the reason "no browser tool available".
    Never install tooling, never change the environment.
 3. Start the app exactly as AGENTS.md documents (command, env file, port). Wait until the port answers. If it does not, every case is `blocked` with the output tail.
-4. For each case: open the URL, perform the steps literally and in order, wait for the screen to settle, compare what is visible with the expected observation. `pass` only when the expected observation was seen. Save one screenshot per case into the evidence folder as `<case id>.png` and reference it in the results table. Note anything unexpected on screen (errors, slow paths, layout breakage) under observations.
+4. For each case: open the URL, perform the steps literally and in order, wait for the screen to settle, compare what is visible with the expected observation. `pass` only when the expected observation was seen. Save one screenshot per case into the evidence folder as `<case id>.png` and reference it in the results table. Note anything unexpected on screen (errors, slow paths, layout breakage) under observations. If the browser dies or is closed in the middle of a case, reopen it and run that case again from its first step (with the Playwright MCP tools the next browser tool call starts a new browser; what the page held is lost); if it cannot be reopened, the case is `blocked` with the reason.
 5. UI writes (saving, adding or resetting records) only when a case requires them and AGENTS.md allows them; list every write made under `## UI writes made`.
-6. Stop the app and close the browser tab or session you opened.
+6. Close the browser, stop the app, and only then write the report. With the Playwright MCP tools, call `browser_close` (`mcp__playwright__browser_close`) after the last case: an open browser holds memory the machine needs while the report is written, and the call is harmless when no page is open. With another browser tool, close the browser tab or session you opened. The same holds when the run ends early after a browser tool was called (the app did not start, a case could not go on, or the run has to stop with a question): close first, then write the output.
 
 ## Output
 

@@ -25,6 +25,10 @@ look at a step while it runs.
   "die"           the process dies after the session started: no result event, no output, exit 1
   "no_output"     the session ends normally without writing its output
   "session_gone"  the session named by --resume cannot be opened: nothing on stdout, exit 1
+`mcp_steps` is a list of step ids: a print-mode call of such a step first starts every server of its
+--mcp-config file, as Claude Code does (the entry's command and args, its own environment plus the entry's
+`env`, stdin and stdout pipes to the call; it waits for the server's first line, the `ready` of fake_mcp.py),
+before a `faults` entry or `hold_s`, and does nothing to stop them when it ends.
 A fresh call is session `fake-<step>-<execution>`; with `--resume <id>` the call continues `<id>`.
 Each prompt is kept next to the scenario as prompts/<step>_<execution>.txt, the message of a
 continued session as prompts/<step>_<execution>_resumed.txt with a first line `[resume <id>]`.
@@ -153,7 +157,21 @@ def fail_as(fault: str, session: str, sc: dict) -> int:
     return 1
 
 
-def print_mode(prompt: str, resume: str | None = None) -> int:
+def start_mcp_servers(mcp_config: Path) -> list[subprocess.Popen]:
+    """Start the servers of an --mcp-config file and leave them running (`mcp_steps`)."""
+    servers = []
+    for entry in json.loads(mcp_config.read_text())["mcpServers"].values():
+        proc = subprocess.Popen(
+            [entry["command"], *entry.get("args", [])],
+            env={**os.environ, **entry.get("env", {})},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        proc.stdout.readline()
+        servers.append(proc)
+    return servers
+
+
+def print_mode(prompt: str, resume: str | None = None, mcp_config: str | None = None) -> int:
     sc, st, sp = load_scenario()
     skill = os.environ.get("HARNESS_SKILL", "")
     step = os.environ.get("HARNESS_STEP", "")
@@ -169,6 +187,8 @@ def print_mode(prompt: str, resume: str | None = None) -> int:
         # the reasoning effort the process was launched at: <same name>.effort ("" when none was set)
         kept.with_suffix(".effort").write_text(os.environ.get("CLAUDE_CODE_EFFORT_LEVEL", ""))
         kept.with_suffix(".attrs").write_text(os.environ.get("OTEL_RESOURCE_ATTRIBUTES", ""))
+    if mcp_config and step in (sc.get("mcp_steps") or []):
+        start_mcp_servers(Path(mcp_config))
     faults = (sc.get("faults") or {}).get(step) or []
     call = st.get(f"faults_{step}", 0)
     st[f"faults_{step}"] = call + 1
@@ -343,7 +363,11 @@ def main() -> int:
     argv = sys.argv[1:]
     prompt = argv[-1] if argv else ""
     if "-p" in argv or "--print" in argv:
-        return print_mode(prompt, argv[argv.index("--resume") + 1] if "--resume" in argv else None)
+        return print_mode(
+            prompt,
+            argv[argv.index("--resume") + 1] if "--resume" in argv else None,
+            argv[argv.index("--mcp-config") + 1] if "--mcp-config" in argv else None,
+        )
     return chat_mode(prompt, argv)
 
 

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ import pytest
 
 from harness import cli
 from harness.config import load_workflow
+from harness.mcp_processes import TAG_VAR
 from harness.naming import highest_version, read_frontmatter
 from harness.orchestrator import Orchestrator, pending_question
 from harness.paths import Layout
@@ -28,6 +30,7 @@ from harness.state import State
 
 HARNESS_ROOT = Path(__file__).resolve().parents[2]
 FAKE = Path(__file__).resolve().parent / "fake_claude.py"
+FAKE_MCP = Path(__file__).resolve().parent / "fake_mcp.py"
 CHAT = {"on_question": "chat"}  # gates and questions open the (fake) terminal chat instead of pausing
 TOKENS_1000 = {"input": 5, "output": 145, "cache_creation": 250, "cache_read": 600}  # fake_claude.model_usage()
 
@@ -148,6 +151,8 @@ def test_happy_path(root, monkeypatch):
     launch = json.loads((run_dir / "log" / "13b.jsonl").read_text().splitlines()[0])["argv"]
     assert launch[launch.index("--mcp-config") + 1] == str(run_dir / "log" / "mcp_13b.json")
     assert sorted(p.name for p in (run_dir / "log").glob("mcp_*.json")) == ["mcp_13b.json"]
+    # the session's tag, by which the processes its MCP servers leave running are stopped
+    assert mcp["env"][TAG_VAR].startswith("demo-feat_1:13b:1:")
     assert st.step("15b")["outcome"] == "no eval suites to compare"
     assert (run_dir / "log" / "15b.jsonl").exists()
     assert st.step("15c")["outcome"] == "0 scratch datasets deleted"
@@ -938,3 +943,126 @@ def test_agenthub_run_keeps_to_its_three_roots_and_waits_for_agenthub(tmp_path, 
     assert st.executions_of("4")[0]["tokens"] == TOKENS_1000
     assert not (home / ".claude").exists()
     assert not docker_called.exists()
+
+
+# ------------------------------------------------------------ what step 13b's MCP servers leave running
+needs_proc = pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs /proc (Linux)")
+
+
+def _use_fake_mcp(root: Path, pid_file: Path) -> None:
+    """Point step 13b of the scratch workflow at fake_mcp.py, which appends its pids to `pid_file`."""
+    workflow = root / "workflows" / "feature-v1" / "workflow.yaml"
+    text = workflow.read_text()
+    entry = re.search(r"^        command: npx\n        args: \[[^\]]*\]\n", text, re.M)
+    assert entry, "the mcp_servers entry of step 13b was not found"
+    fake = f"        command: {json.dumps(sys.executable)}\n        args: [{json.dumps(str(FAKE_MCP))}, {json.dumps(str(pid_file))}]\n"
+    workflow.write_text(text[: entry.start()] + fake + text[entry.end() :])
+
+
+def _pids(pid_file: Path) -> list[int]:
+    return [int(line.split()[1]) for line in pid_file.read_text().splitlines()] if pid_file.exists() else []
+
+
+def _alive(pid: int) -> bool:
+    """The process runs: it exists and is not a zombie."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "X")
+
+
+def _kill(pids: list[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _other_session(tmp_path: Path) -> tuple[subprocess.Popen, Path]:
+    """A fake MCP server and its browser of another session (another tag), started by hand."""
+    pid_file = tmp_path / "other_session.pids"
+    proc = subprocess.Popen(
+        [sys.executable, str(FAKE_MCP), str(pid_file)],
+        env={**os.environ, TAG_VAR: "other-feat_1:13b:1:0badc0de"},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    proc.stdout.readline()
+    return proc, pid_file
+
+
+@needs_proc
+@pytest.mark.parametrize(
+    "scenario, overrides, ending",
+    [
+        ({}, {}, ("done", None)),
+        ({"hold_s": {"13b": 60}}, {"timeouts": {"default": 90, "13b": 0.05}}, ("failed", "step 13b timed out")),
+        ({"faults": {"13b": ["die"]}}, {}, ("failed", "step 13b failed (exit 1)")),
+    ],
+    ids=["normal end", "timeout", "the Claude session dies"],
+)
+def test_step_13b_leaves_no_process_of_its_mcp_servers(root, monkeypatch, tmp_path, capsys, scenario, overrides, ending):
+    # Constraint: AC16, AC17: however a step 13b session ends, the harness stops every process its MCP servers left
+    #             running, even when they ignore SIGTERM, and nothing of another session.
+    # Input: step 13b's MCP server is fake_mcp.py (a server and a browser in a session of its own, both ignoring
+    #        SIGTERM, neither reacting to the session's end), started by the fake claude; the session (a) ends
+    #        normally, (b) runs past its 3 s time limit, (c) dies; another session's fake MCP started by hand
+    # Expected output: the run ends done (a) or failed at step 13b with the step's error (b, c); the server and the
+    #                  browser of step 13b do not run, and the console says 2 were stopped; both processes of the
+    #                  other session still run
+    pid_file = tmp_path / "step_13b.pids"
+    _use_fake_mcp(root, pid_file)
+    _scenario(root, monkeypatch, {"triage": ["done"], "mcp_steps": ["13b"], **scenario})
+    other, other_pids = _other_session(tmp_path)
+    try:
+        st = _run(root, overrides)
+        status, error = ending
+        assert st.status == status, st.get("error")
+        if error:
+            assert st.current == "13b" and st.get("error").startswith(error)
+        assert len(_pids(pid_file)) == 2
+        assert not any(_alive(pid) for pid in _pids(pid_file))
+        assert "step 13b: stopped 2 process(es) its MCP servers had left running" in capsys.readouterr().out
+        assert len(_pids(other_pids)) == 2 and all(_alive(pid) for pid in _pids(other_pids))
+    finally:
+        _kill(_pids(pid_file) + _pids(other_pids))
+        other.wait(timeout=5)
+
+
+@needs_proc
+def test_a_stopped_run_leaves_no_process_of_its_mcp_servers(root, monkeypatch, tmp_path):
+    # Constraint: AC16, a run stopped as AgentHub stops it (SIGTERM to its process group) while step 13b runs still
+    #             stops the processes of the step's MCP servers, including the browser outside that group, and the
+    #             orchestrator still ends by SIGTERM.
+    # Input: the run started as the bridge starts it (`python -m harness.cli run`, a process group of its own);
+    #        step 13b's fake MCP started and the session held open; SIGTERM to the run's process group
+    # Expected output: the orchestrator ends by SIGTERM within 5 s; within 10 s neither the server nor the browser runs
+    pid_file = tmp_path / "step_13b.pids"
+    _use_fake_mcp(root, pid_file)
+    _scenario(root, monkeypatch, {"triage": ["done"], "mcp_steps": ["13b"], "hold_s": {"13b": 120}})
+    env = {**os.environ, "HARNESS_ROOT": str(root), "HARNESS_PRIVATE_ROOT": str(root), "HARNESS_DATA_ROOT": str(root)}
+    console = tmp_path / "console.log"
+    with open(console, "w") as out:
+        run = subprocess.Popen(
+            [sys.executable, "-m", "harness.cli", "run", "feature-v1", "demo-feat", "--quiet", "--set", "on_question=chat"],
+            cwd=HARNESS_ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + 120
+        while len(_pids(pid_file)) < 2:
+            assert run.poll() is None, console.read_text()
+            assert time.monotonic() < deadline, console.read_text()
+            time.sleep(0.1)
+        os.killpg(run.pid, signal.SIGTERM)
+        assert run.wait(timeout=5) == -signal.SIGTERM, console.read_text()
+        deadline = time.monotonic() + 10
+        while any(_alive(pid) for pid in _pids(pid_file)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not any(_alive(pid) for pid in _pids(pid_file))
+    finally:
+        if run.poll() is None:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.wait()
+        _kill(_pids(pid_file))

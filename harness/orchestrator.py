@@ -32,6 +32,7 @@ from .claude_runner import (
 )
 from .config import DEFAULTS_FALLBACK, Manifest, Step, Workflow, load_defaults, load_manifest, load_workflow
 from .link import link_worktree
+from .mcp_processes import TAG_VAR, new_tag, stopped_at_session_end
 from .naming import (
     body_without_frontmatter,
     count_severities,
@@ -481,23 +482,30 @@ class Orchestrator:
 
         while True:
             continuing = (exe.get("attempts") or 1) > 1
-            res = run_step(
-                layout=self.layout,
-                prompt=prompt,
-                cwd=self.worktree,
-                transcript=self.layout.root / exe["transcript"],
-                settings_file=self.settings_file,
-                env=self._step_env(step, exe["k"]),
-                mcp_config=self._mcp_config_for(step, exe["k"]),
-                permission_mode=self.defaults.get("permission_mode", "bypassPermissions"),
-                model=self._model_for(step),
-                max_budget_usd=self.defaults.get("max_budget_usd"),
-                timeout_s=self._timeout_for(step),
-                quiet=self.quiet,
-                resume_session=exe["session_id"] if continuing else None,
-                on_session=remember_session,
-                on_event=note_usage,
-            )
+            mcp_tag = new_tag(st.run_id, step.id, exe["k"]) if step.mcp_servers else None
+            with stopped_at_session_end(mcp_tag) as leftovers:
+                res = run_step(
+                    layout=self.layout,
+                    prompt=prompt,
+                    cwd=self.worktree,
+                    transcript=self.layout.root / exe["transcript"],
+                    settings_file=self.settings_file,
+                    env=self._step_env(step, exe["k"]),
+                    mcp_config=self._mcp_config_for(step, exe["k"], mcp_tag),
+                    permission_mode=self.defaults.get("permission_mode", "bypassPermissions"),
+                    model=self._model_for(step),
+                    max_budget_usd=self.defaults.get("max_budget_usd"),
+                    timeout_s=self._timeout_for(step),
+                    quiet=self.quiet,
+                    resume_session=exe["session_id"] if continuing else None,
+                    on_session=remember_session,
+                    on_event=note_usage,
+                )
+            if leftovers.found:
+                print(f"   step {step.id}: stopped {len(leftovers.found)} process(es) its MCP servers had left running")
+            if leftovers.left:
+                pids = ", ".join(str(p) for p in leftovers.left)
+                print(f"   ⚠ step {step.id}: {len(leftovers.left)} process(es) of its MCP servers could not be stopped: pid {pids}")
             exe["cost_usd"] = _session_cost(exe.get("cost_usd"), res.cost_usd)
             exe["tokens"] = session_tokens(exe.get("tokens"), res.tokens)
             exe["num_turns"] = res.num_turns
@@ -1184,8 +1192,10 @@ class Orchestrator:
             minutes = t.get(step.id) or (t.get(int(step.id)) if step.id.isdigit() else None) or t.get("default")
         return float(minutes) * 60 if minutes else None
 
-    def _mcp_config_for(self, step: Step, k: int) -> Path | None:
-        """Write the step's MCP servers to runs/<run-id>/log/mcp_<step>.json; None when it declares none."""
+    def _mcp_config_for(self, step: Step, k: int, tag: str | None) -> Path | None:
+        """Write the step's MCP servers to runs/<run-id>/log/mcp_<step>.json; None when it declares none.
+        With `tag`, every server that is a command gets it in its `env` (TAG_VAR), so the processes the
+        servers leave running are found and stopped when the session ends (mcp_processes)."""
         if not step.mcp_servers:
             return None
         vars_ = self._vars(k=k)
@@ -1201,7 +1211,13 @@ class Orchestrator:
 
         path = self.log_dir / f"mcp_{step.id.zfill(2)}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"mcpServers": fill(step.mcp_servers)}, indent=2) + "\n")
+        servers = fill(step.mcp_servers)
+        if tag:
+            servers = {
+                name: {**server, "env": {**(server.get("env") or {}), TAG_VAR: tag}} if "command" in server else server
+                for name, server in servers.items()
+            }
+        path.write_text(json.dumps({"mcpServers": servers}, indent=2) + "\n")
         return path
 
     def _step_env(self, step: Step | None, k: int, chat_step: str | None = None) -> dict[str, str]:
