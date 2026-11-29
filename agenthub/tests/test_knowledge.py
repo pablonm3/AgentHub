@@ -3,12 +3,16 @@ Settings routes and loaded into the instructions of each task of that AI user (f
 
 import queue
 import subprocess
+from urllib.parse import quote
 
 import pytest
 
 from agenthub.tests.conftest import wait_for
 
 AI_USERS = ["data_scientist", "engineer", "devops"]
+
+# 93 characters, within the character limit, but 363 bytes in UTF-8: more than a file system holds
+LONG_NAME = "😀" * 90 + ".md"
 
 
 def _git(cwd, *args):
@@ -149,6 +153,9 @@ def test_a_refused_push_keeps_the_change_and_says_why(app, env):
     ("PATCH", "/api/knowledge/devops/sub/notes.md", {"content": "x"}, 422, "without a folder part"),
     ("PATCH", "/api/knowledge/devops/missing.md", {"content": "x"}, 404, "DevOps has no file named missing.md"),
     ("DELETE", "/api/knowledge/devops/missing.md", {}, 404, "DevOps has no file named missing.md"),
+    ("POST", "/api/knowledge/devops", {"name": LONG_NAME, "content": "x"}, 422, "at most 255 bytes"),
+    ("GET", f"/api/knowledge/devops/{quote(LONG_NAME)}", None, 422, "at most 255 bytes"),
+    ("PATCH", f"/api/knowledge/devops/{quote(LONG_NAME)}", {"content": "x"}, 422, "at most 255 bytes"),
 ])
 def test_a_refused_request_says_why_and_changes_nothing(app, env, method, path, body, status, says):
     # Constraint: AC8 — a request for a non-AI user, a bad name or a missing file is refused, with the reason.
@@ -162,6 +169,48 @@ def test_a_refused_request_says_why_and_changes_nothing(app, env, method, path, 
     assert not (env.private / "knowledge").exists()
     assert _git(env.private, "status", "--porcelain") == ""
     assert _remote_head(env) == head
+
+
+def test_a_name_that_is_not_utf8_is_refused(app, env):
+    # Constraint: AC8 — a name the file system cannot be given is refused with the reason, not a bare 500.
+    # Input: POST whose raw JSON body names "\ud800.md", a lone surrogate once decoded.
+    # Expected output: 422 that says the name is not valid UTF-8, the name shown escaped; no knowledge/ folder,
+    #                  nothing to commit, the remote head unchanged.
+    head = _remote_head(env)
+    r = app.client.post("/api/knowledge/devops", content='{"name": "\\ud800.md", "content": "x"}',
+                        headers={"Content-Type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["message"] == '"\\ud800.md" cannot be used: a knowledge-base file name is valid UTF-8 text'
+    assert not (env.private / "knowledge").exists()
+    assert _git(env.private, "status", "--porcelain") == ""
+    assert _remote_head(env) == head
+
+
+def test_create_refuses_when_a_regular_file_holds_the_folder(app, env):
+    # Constraint: AC8 — a blocked knowledge-base folder is refused with the file system's reason, not a bare 500.
+    # Input: private/knowledge/engineer is a regular file; POST a new file for the Engineer.
+    # Expected output: 409 that says the file could not be written and why; the regular file's bytes unchanged.
+    blocker = env.private / "knowledge" / "engineer"
+    blocker.parent.mkdir()
+    blocker.write_bytes(b"not a folder\n")
+    r = app.client.post("/api/knowledge/engineer", json={"name": "notes.md", "content": "x"})
+    assert r.status_code == 409, r.text
+    assert r.json()["message"].startswith('"notes.md" could not be written in the knowledge base of Engineer: ')
+    assert blocker.read_bytes() == b"not a folder\n"
+
+
+def test_create_refuses_a_name_held_by_something_else(app, env):
+    # Constraint: AC8 — a name held by a folder (not a knowledge-base file, so not listed) is refused as in the way.
+    # Input: a folder private/knowledge/engineer/x.md; POST x.md for the Engineer.
+    # Expected output: 409 that says something else is in the way; the folder is still a folder.
+    folder = _folder(env, "engineer") / "x.md"
+    folder.mkdir(parents=True)
+    r = app.client.post("/api/knowledge/engineer", json={"name": "x.md", "content": "x"})
+    assert r.status_code == 409, r.text
+    assert r.json()["message"] == (
+        '"x.md" cannot be created: something that is not a knowledge-base file is in the way in the folder of Engineer'
+    )
+    assert folder.is_dir()
 
 
 def test_create_refuses_a_name_that_exists(app, env):

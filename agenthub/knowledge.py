@@ -8,8 +8,9 @@ private folder's sync; a failed push is returned as a `warning`, never as an err
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator
 
 from .errors import HubError
 
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
     from .hub import Hub
 
 MAX_NAME = 100
+MAX_NAME_BYTES = 255  # what Linux file systems allow for one path component
 
 
 def knowledge_dir(private_dir: Path, user_id: str) -> Path:
@@ -35,6 +37,12 @@ def name_problem(name: str) -> str | None:
         return f"a knowledge-base file name has at most {MAX_NAME} characters"
     if any(ord(c) < 32 or ord(c) == 127 for c in name):
         return "a knowledge-base file name has no control characters"
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError:
+        return "a knowledge-base file name is valid UTF-8 text"
+    if len(encoded) > MAX_NAME_BYTES:
+        return f"a knowledge-base file name has at most {MAX_NAME_BYTES} bytes"
     return None
 
 
@@ -73,33 +81,48 @@ class Knowledge:
 
     def read(self, user_id: str, name: str) -> dict:
         user, path = self._checked(user_id, name)
-        self._require_file(user, path, name)
-        return {"user_id": user["id"], "name": name, "content": read_text(path)}
+        with _refused_on_os_error(user, name, "read"):
+            self._require_file(user, path, name)
+            content = read_text(path)
+        return {"user_id": user["id"], "name": name, "content": content}
 
     def create(self, user_id: str, name: str, content: object) -> dict:
         user, path = self._checked(user_id, name)
         text = _text(content)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            # mode "x": an existing name (a symlink included) is refused in the same step as the write
-            with open(path, "x", encoding="utf-8", newline="") as f:
-                f.write(text)
-        except FileExistsError:
-            raise HubError(f"{user['name']} already has a file named {name}; open it to change it", 409)
+        taken = HubError(f"{user['name']} already has a file named {name}; open it to change it", 409)
+        with _refused_on_os_error(user, name, "written"):
+            if path.is_symlink() or path.exists():
+                if is_knowledge_file(path):
+                    raise taken
+                raise HubError(
+                    f"{_shown(name)} cannot be created: something that is not a knowledge-base file is in the way"
+                    f" in the folder of {user['name']}",
+                    409,
+                )
+            # a regular file where a folder should be fails here, with the file system's reason
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                # mode "x": a file that appeared since the check above is refused in the same step as the write
+                with open(path, "x", encoding="utf-8", newline="") as f:
+                    f.write(text)
+            except FileExistsError:
+                raise taken
         return {"user_id": user["id"], "name": name, "content": text, **self._pushed(user, f"add {name}")}
 
     def save(self, user_id: str, name: str, content: object) -> dict:
         user, path = self._checked(user_id, name)
-        self._require_file(user, path, name)
         text = _text(content)
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        with _refused_on_os_error(user, name, "written"):
+            self._require_file(user, path, name)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
         return {"user_id": user["id"], "name": name, "content": text, **self._pushed(user, f"change {name}")}
 
     def delete(self, user_id: str, name: str) -> dict:
         user, path = self._checked(user_id, name)
-        self._require_file(user, path, name)
-        path.unlink()
+        with _refused_on_os_error(user, name, "deleted"):
+            self._require_file(user, path, name)
+            path.unlink()
         return {"user_id": user["id"], "name": name, "deleted": True, **self._pushed(user, f"delete {name}")}
 
     def _checked(self, user_id: str, name: str) -> tuple[dict, Path]:
@@ -134,5 +157,19 @@ def _text(content: object) -> str:
     return content
 
 
+@contextmanager
+def _refused_on_os_error(user: dict, name: str, done: str) -> Iterator[None]:
+    """Turns a failure of the file system into a refusal that names the file, the AI user and the reason."""
+    try:
+        yield
+    except OSError as err:
+        raise HubError(
+            f"{_shown(name)} could not be {done} in the knowledge base of {user['name']}: {err.strerror or err}", 409
+        ) from err
+
+
 def _shown(name: str) -> str:
-    return f'"{name}"' if name else "an empty name"
+    """The name as a message quotes it; a character UTF-8 cannot encode is shown as its escape, so the answer encodes."""
+    if not name:
+        return "an empty name"
+    return '"' + name.encode("utf-8", "backslashreplace").decode("utf-8") + '"'

@@ -8,7 +8,7 @@ import AddTicketForm, { NewProjectFields } from './AddTicketForm'
 import App from './App'
 import Board from './Board'
 import DescriptionField from './DescriptionField'
-import { KnowledgeFileEditor } from './KnowledgeBases'
+import { KnowledgeFileEditor, editorKey } from './KnowledgeBases'
 import NewTaskForm from './NewTaskForm'
 import SettingsPage from './SettingsPage'
 import TaskDialog from './TaskDialog'
@@ -408,6 +408,13 @@ describe('knowledge bases in Settings', () => {
     const warning = 'The change is saved in the private folder, but was not pushed: remote refused'
     const html = editor({ note: { ok: false, text: warning } })
     expect(html).toMatch(/role="status"[^>]*>The change is saved in the private folder, but was not pushed: remote refused</)
+  })
+
+  it('mounts a fresh editor on every read, also of the file already open', () => {
+    // AC2: clicking the open file again re-reads it, and the new key drops the old draft
+    const opened = { kind: 'file', file } as const
+    expect(editorKey(opened, 1)).not.toBe(editorKey(opened, 2))
+    expect(editorKey({ kind: 'new' }, 3)).toBe(editorKey(null, 3))
   })
 })
 

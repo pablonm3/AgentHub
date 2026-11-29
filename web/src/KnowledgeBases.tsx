@@ -45,6 +45,15 @@ export default function KnowledgeBases({ users }: { users: User[] }) {
 /** The open file of a card: one read from the server, or a new one not created yet; null when none is open. */
 type Opened = { kind: 'file'; file: KnowledgeFile } | { kind: 'new' } | null
 
+/**
+ * The editor's React key: the open file's name (or `new`) and the card's read counter. A new key on every read
+ * or write mounts a fresh editor, so its draft is the content just read and it starts with nothing unsaved,
+ * also when the clicked file was already open.
+ */
+export function editorKey(opened: Opened, reads: number): string {
+  return `${opened?.kind === 'file' ? opened.file.name : 'new'}#${reads}`
+}
+
 type BusyAction = 'create' | 'save' | 'delete'
 
 const BUSY_LABEL: Record<BusyAction, string> = { create: 'Creating…', save: 'Saving…', delete: 'Deleting…' }
@@ -53,6 +62,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
   const [opened, setOpened] = useState<Opened>(null)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
+  const [reads, setReads] = useState(0)
   const openName = opened?.kind === 'file' ? opened.file.name : null
 
   const mayDropDraft = () =>
@@ -62,12 +72,14 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
     setOpened(next)
     setDirty(false)
     setNote(nextNote)
+    setReads((n) => n + 1)
   }
 
   const open = async (name: string) => {
     if (!mayDropDraft()) return
     try {
-      // read on every click: a session or a pull may have changed the file since
+      // read on every click, the open file included: a session or a pull may have changed it since.
+      // show() then mounts a fresh editor holding this content, so the old text is dropped
       show({ kind: 'file', file: await api.knowledgeFile(user.id, name) })
     } catch (err) {
       show(null, { ok: false, text: errorMessage(err) })
@@ -112,7 +124,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
         )}
         {opened !== null && (
           <KnowledgeFileEditor
-            key={openName ?? 'new'}
+            key={editorKey(opened, reads)}
             user={user}
             file={opened.kind === 'file' ? opened.file : null}
             note={note}
