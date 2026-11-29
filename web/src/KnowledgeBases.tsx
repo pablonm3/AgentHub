@@ -75,8 +75,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
   const open = async (name: string) => {
     if (!mayDropDraft()) return
     try {
-      // read on every click, the open file included: a session or a pull may have changed it since.
-      // replaceEditor() then mounts a fresh editor holding this content, so the old text is dropped
+      // read on every click, the open file included: a session or a pull may have changed it since
       replaceEditor({ kind: 'file', file: await api.knowledgeFile(user.id, name) })
     } catch (err) {
       replaceEditor(null, { ok: false, text: errorMessage(err) })
