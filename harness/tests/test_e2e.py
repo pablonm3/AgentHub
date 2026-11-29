@@ -953,6 +953,10 @@ def _use_fake_mcp(root: Path, pid_file: Path) -> None:
     """Point step 13b of the scratch workflow at fake_mcp.py, which appends its pids to `pid_file`."""
     workflow = root / "workflows" / "feature-v1" / "workflow.yaml"
     text = workflow.read_text()
+    # replaces, under step 13b's mcp_servers.playwright:
+    #         command: npx
+    #         args: ["-y", "@playwright/mcp@…", "--headless", …]
+    # with the same eight-space indentation; json.dumps quotes the strings, which YAML reads as-is
     entry = re.search(r"^        command: npx\n        args: \[[^\]]*\]\n", text, re.M)
     assert entry, "the mcp_servers entry of step 13b was not found"
     fake = f"        command: {json.dumps(sys.executable)}\n        args: [{json.dumps(str(FAKE_MCP))}, {json.dumps(str(pid_file))}]\n"

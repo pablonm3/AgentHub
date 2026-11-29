@@ -115,6 +115,29 @@ EOF
   mv -f "$tmp" "$WRAPPER"
 }
 
+fetch_missing_libs() {   # $@: the library files the browser misses even with the deps folder; fetches and unpacks their packages
+  local files="$*" arch lib pkg deb missing_after_unpack packages=() unknown=()
+  arch="$(uname -m)"
+  [ "$arch" = x86_64 ] || fail "the browser misses $files and this CPU is $arch: fetching them is supported on x86_64 only"
+  need apt-get "to fetch the libraries the browser misses ($files)"
+  need dpkg-deb "to unpack the libraries the browser misses ($files)"
+  for lib in "$@"; do
+    if pkg="$(package_for "$lib")"; then packages+=("$pkg"); else unknown+=("$lib"); fi
+  done
+  [ "${#unknown[@]}" = 0 ] || fail "no known package holds ${unknown[*]} (the script knows those of Ubuntu 24.04 and later and Debian 13)"
+  echo "3/6 libraries: fetching ${packages[*]} for $files"
+  download_packages "${packages[@]}"
+  mkdir -p "$DEPS_DIR/root"
+  for pkg in "${packages[@]}"; do
+    for deb in "$DEPS_DIR/debs/${pkg}"_*.deb; do
+      dpkg-deb -x "$deb" "$DEPS_DIR/root"
+    done
+  done
+  missing_after_unpack="$(missing_libs "$LIB_DIR")" || fail "\`ldd $BROWSER_BIN\` failed"
+  [ -z "$missing_after_unpack" ] || fail "still missing after unpacking: $(echo $missing_after_unpack)"
+  echo "    unpacked under $DEPS_DIR/root"
+}
+
 check_browser() {   # prints the screenshot's path, or fails with the browser's last lines
   local png="$CHECK_DIR/check.png" log="$CHECK_DIR/browser.log" code=0
   mkdir -p "$CHECK_DIR"
@@ -169,32 +192,11 @@ missing="$(missing_libs)" || fail "\`ldd $BROWSER_BIN\` failed"
 if [ -z "$missing" ]; then
   echo "3/6 libraries: none missing on this system; nothing fetched"
 else
-  still="$(missing_libs "$LIB_DIR")" || fail "\`ldd $BROWSER_BIN\` failed"
-  if [ -z "$still" ]; then
+  missing_with_deps="$(missing_libs "$LIB_DIR")" || fail "\`ldd $BROWSER_BIN\` failed"
+  if [ -z "$missing_with_deps" ]; then
     echo "3/6 libraries: already in place ($(echo "$missing" | wc -l) under $DEPS_DIR/root)"
   else
-    files="$(echo $still)"
-    arch="$(uname -m)"
-    [ "$arch" = x86_64 ] || fail "the browser misses $files and this CPU is $arch: fetching them is supported on x86_64 only"
-    need apt-get "to fetch the libraries the browser misses ($files)"
-    need dpkg-deb "to unpack the libraries the browser misses ($files)"
-    packages=()
-    unknown=()
-    for lib in $still; do
-      if pkg="$(package_for "$lib")"; then packages+=("$pkg"); else unknown+=("$lib"); fi
-    done
-    [ "${#unknown[@]}" = 0 ] || fail "no known package holds ${unknown[*]} (the script knows those of Ubuntu 24.04 and later and Debian 13)"
-    echo "3/6 libraries: fetching ${packages[*]} for $files"
-    download_packages "${packages[@]}"
-    mkdir -p "$DEPS_DIR/root"
-    for pkg in "${packages[@]}"; do
-      for deb in "$DEPS_DIR/debs/${pkg}"_*.deb; do
-        dpkg-deb -x "$deb" "$DEPS_DIR/root"
-      done
-    done
-    left="$(missing_libs "$LIB_DIR")" || fail "\`ldd $BROWSER_BIN\` failed"
-    [ -z "$left" ] || fail "still missing after unpacking: $(echo $left)"
-    echo "    unpacked under $DEPS_DIR/root"
+    fetch_missing_libs $missing_with_deps
   fi
 fi
 

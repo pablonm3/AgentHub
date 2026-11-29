@@ -32,7 +32,7 @@ from .claude_runner import (
 )
 from .config import DEFAULTS_FALLBACK, Manifest, Step, Workflow, load_defaults, load_manifest, load_workflow
 from .link import link_worktree
-from .mcp_processes import TAG_VAR, new_tag, stopped_at_session_end
+from .mcp_processes import TAG_VAR, Leftovers, new_tag, stopped_at_session_end
 from .naming import (
     body_without_frontmatter,
     count_severities,
@@ -99,6 +99,15 @@ def _session_cost(before: float | None, reported: float | None) -> float | None:
     if before is None or reported >= before:
         return reported
     return before + reported
+
+
+def _report_mcp_leftovers(step: Step, leftovers: Leftovers) -> None:
+    """Tell the console what the stop of a session's MCP processes found and what it could not stop."""
+    if leftovers.found:
+        print(f"   step {step.id}: stopped {len(leftovers.found)} process(es) its MCP servers had left running")
+    if leftovers.left:
+        pids = ", ".join(str(p) for p in leftovers.left)
+        print(f"   ⚠ step {step.id}: {len(leftovers.left)} process(es) of its MCP servers could not be stopped: pid {pids}")
 
 
 @dataclass
@@ -501,11 +510,7 @@ class Orchestrator:
                     on_session=remember_session,
                     on_event=note_usage,
                 )
-            if leftovers.found:
-                print(f"   step {step.id}: stopped {len(leftovers.found)} process(es) its MCP servers had left running")
-            if leftovers.left:
-                pids = ", ".join(str(p) for p in leftovers.left)
-                print(f"   ⚠ step {step.id}: {len(leftovers.left)} process(es) of its MCP servers could not be stopped: pid {pids}")
+            _report_mcp_leftovers(step, leftovers)
             exe["cost_usd"] = _session_cost(exe.get("cost_usd"), res.cost_usd)
             exe["tokens"] = session_tokens(exe.get("tokens"), res.tokens)
             exe["num_turns"] = res.num_turns

@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 TAG_VAR = "HARNESS_MCP_SESSION"
 TERM_GRACE_S = 2.0  # after SIGTERM: time for a server to close its browser and exit
@@ -43,12 +44,23 @@ def new_tag(run_id: str, step_id: str, execution: int) -> str:
     return f"{run_id}:{step_id}:{execution}:{secrets.token_hex(4)}"
 
 
-def _stat(pid: int) -> tuple[str, int, str] | None:
-    """(state, parent pid, start time) of a process; None when it is gone."""
+class ProcStat(NamedTuple):
+    state: str
+    ppid: int
+    start: str
+
+    @property
+    def live(self) -> bool:
+        """Not a zombie nor dead."""
+        return self.state not in ("Z", "X")
+
+
+def _stat(pid: int) -> ProcStat | None:
+    """State, parent pid and start time of a process; None when it is gone."""
     try:
         # the command name in parentheses may itself hold spaces or ")"
         rest = (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
-        return rest[0], int(rest[1]), rest[19]
+        return ProcStat(rest[0], int(rest[1]), rest[19])
     except (OSError, IndexError, ValueError):
         return None
 
@@ -56,7 +68,7 @@ def _stat(pid: int) -> tuple[str, int, str] | None:
 def _running(pid: int, started: str) -> bool:
     """Still the process that was found: same pid, same start time, not a zombie."""
     stat = _stat(pid)
-    return stat is not None and stat[0] not in ("Z", "X") and stat[2] == started
+    return stat is not None and stat.live and stat.start == started
 
 
 def tagged_processes(tag: str) -> dict[int, str]:
@@ -73,14 +85,22 @@ def tagged_processes(tag: str) -> dict[int, str]:
             continue
         pid = int(folder.name)
         stat = _stat(pid)
-        if stat is None or stat[0] in ("Z", "X"):
+        if stat is None or not stat.live:
             continue
-        parents[pid], started[pid] = stat[1], stat[2]
+        parents[pid], started[pid] = stat.ppid, stat.start
         try:
             if entry in (folder / "environ").read_bytes().split(b"\0"):
                 tagged.add(pid)
         except OSError:  # gone meanwhile, or another user's process
             continue
+    tagged = _with_descendants(tagged, parents)
+    tagged.discard(os.getpid())
+    return {pid: started[pid] for pid in tagged}
+
+
+def _with_descendants(tagged: set[int], parents: dict[int, int]) -> set[int]:
+    """Add every descendant of a tagged pid, however deep."""
+    tagged = set(tagged)
     grew = True
     while grew:
         grew = False
@@ -88,19 +108,18 @@ def tagged_processes(tag: str) -> dict[int, str]:
             if parent in tagged and pid not in tagged:
                 tagged.add(pid)
                 grew = True
-    tagged.discard(os.getpid())
-    return {pid: started[pid] for pid in tagged}
+    return tagged
 
 
-def _signal_until_gone(tag: str, sig: int, wait_s: float, known: dict[int, str]) -> dict[int, str]:
+def _signal_until_gone(tag: str, sig: int, wait_s: float, ever_found: dict[int, str]) -> dict[int, str]:
     """Send `sig` once to every process of the tag, also to one that appears while waiting; return
-    those still running when they are all gone or `wait_s` is up. `known` keeps every process ever
+    those still running when they are all gone or `wait_s` is up. `ever_found` keeps every process ever
     found, so one whose parent died is still followed."""
     deadline = time.monotonic() + wait_s
     signalled: set[int] = set()
     while True:
-        known.update(tagged_processes(tag))
-        left = {pid: start for pid, start in known.items() if _running(pid, start)}
+        ever_found.update(tagged_processes(tag))
+        left = {pid: start for pid, start in ever_found.items() if _running(pid, start)}
         for pid in left.keys() - signalled:
             signalled.add(pid)
             try:
@@ -115,10 +134,11 @@ def _signal_until_gone(tag: str, sig: int, wait_s: float, known: dict[int, str])
 def stop_tagged(tag: str, grace_s: float = TERM_GRACE_S, kill_wait_s: float = KILL_WAIT_S) -> Leftovers:
     """SIGTERM to every process of the tag, SIGKILL to those still there after `grace_s`, then up to
     `kill_wait_s` for them to disappear. Returns at once when nothing carries the tag."""
-    known: dict[int, str] = {}
-    _signal_until_gone(tag, signal.SIGTERM, grace_s, known)
-    left = _signal_until_gone(tag, signal.SIGKILL, kill_wait_s, known)
-    return Leftovers(found=sorted(known), left=sorted(left))
+    ever_found: dict[int, str] = {}
+    # ever_found is shared: the SIGKILL pass also follows processes the SIGTERM pass found, even after their parent died
+    _signal_until_gone(tag, signal.SIGTERM, grace_s, ever_found)
+    left = _signal_until_gone(tag, signal.SIGKILL, kill_wait_s, ever_found)
+    return Leftovers(found=sorted(ever_found), left=sorted(left))
 
 
 @contextmanager
