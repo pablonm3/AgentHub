@@ -380,10 +380,9 @@ describe('knowledge bases in Settings', () => {
         user={devops}
         file={file}
         note={null}
+        onNote={() => {}}
         onDirtyChange={() => {}}
-        onEdit={() => {}}
         onWritten={() => {}}
-        onError={() => {}}
         onClose={() => {}}
         {...props}
       />,

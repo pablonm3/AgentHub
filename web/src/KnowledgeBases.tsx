@@ -42,14 +42,18 @@ export default function KnowledgeBases({ users }: { users: User[] }) {
   )
 }
 
-/** The open file of a card: one read from the server, or a new one not created yet. */
-type Opened = KnowledgeFile | 'new' | null
+/** The open file of a card: one read from the server, or a new one not created yet; null when none is open. */
+type Opened = { kind: 'file'; file: KnowledgeFile } | { kind: 'new' } | null
+
+type BusyAction = 'create' | 'save' | 'delete'
+
+const BUSY_LABEL: Record<BusyAction, string> = { create: 'Creating…', save: 'Saving…', delete: 'Deleting…' }
 
 function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) {
   const [opened, setOpened] = useState<Opened>(null)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
-  const openName = opened && opened !== 'new' ? opened.name : null
+  const openName = opened?.kind === 'file' ? opened.file.name : null
 
   const mayDropDraft = () =>
     !dirty || window.confirm(openName ? `Drop your unsaved changes to ${openName}?` : 'Drop the new file you have not created?')
@@ -64,7 +68,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
     if (!mayDropDraft()) return
     try {
       // read on every click: a session or a pull may have changed the file since
-      show(await api.knowledgeFile(user.id, name))
+      show({ kind: 'file', file: await api.knowledgeFile(user.id, name) })
     } catch (err) {
       show(null, { ok: false, text: errorMessage(err) })
     }
@@ -99,9 +103,9 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
             ))}
           </ul>
         )}
-        {opened !== 'new' && (
+        {opened?.kind !== 'new' && (
           <div>
-            <Button kind="ghost" compact onClick={() => mayDropDraft() && show('new')}>
+            <Button kind="ghost" compact onClick={() => mayDropDraft() && show({ kind: 'new' })}>
               New file
             </Button>
           </div>
@@ -110,12 +114,11 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
           <KnowledgeFileEditor
             key={openName ?? 'new'}
             user={user}
-            file={opened === 'new' ? null : opened}
+            file={opened.kind === 'file' ? opened.file : null}
             note={note}
+            onNote={setNote}
             onDirtyChange={setDirty}
-            onEdit={() => setNote(null)}
-            onWritten={show}
-            onError={(text) => setNote({ ok: false, text })}
+            onWritten={(written, writtenNote) => show(written && { kind: 'file', file: written }, writtenNote)}
             onClose={() => mayDropDraft() && show(null)}
           />
         )}
@@ -129,53 +132,51 @@ export function KnowledgeFileEditor({
   user,
   file,
   note,
+  onNote,
   onDirtyChange,
-  onEdit,
   onWritten,
-  onError,
   onClose,
 }: {
   user: User
-  /** The open file; null for a new one. */
+  /** The open file; null while creating a new one. */
   file: KnowledgeFile | null
   note: Note | null
+  /** Sets the status line: null when Pablo edits the name or the content, the message when a write fails. */
+  onNote: (note: Note | null) => void
   onDirtyChange: (dirty: boolean) => void
-  /** Pablo changed the name or the content. */
-  onEdit: () => void
   /** A create, save or delete succeeded: the file to show now (null after a delete) and its note. */
   onWritten: (file: KnowledgeFile | null, note: Note) => void
-  onError: (message: string) => void
   onClose: () => void
 }) {
   const [name, setName] = useState('')
   const [draft, setDraft] = useState(file?.content ?? '')
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState<BusyAction | null>(null)
   const dirty = file ? draft !== file.content : name !== '' || draft !== ''
 
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
 
-  const write = async (busyLabel: string, request: () => Promise<KnowledgeFile | KnowledgeDeletion>, done: string) => {
-    setBusy(busyLabel)
+  const write = async (action: BusyAction, request: () => Promise<KnowledgeFile | KnowledgeDeletion>, done: string) => {
+    setBusy(action)
     try {
       const result = await request()
       onWritten('deleted' in result ? null : result, noteOf(result, done))
       void loadKnowledge()
     } catch (err) {
-      onError(errorMessage(err))
+      onNote({ ok: false, text: errorMessage(err) })
     } finally {
       setBusy(null)
     }
   }
 
   const create = () =>
-    write('Creating…', () => api.createKnowledgeFile(user.id, name.trim(), draft), `Created. ${REACHES_NEW_TASKS}`)
+    write('create', () => api.createKnowledgeFile(user.id, name.trim(), draft), `Created. ${REACHES_NEW_TASKS}`)
 
   const save = (current: KnowledgeFile) =>
-    write('Saving…', () => api.saveKnowledgeFile(user.id, current.name, draft), `Saved. ${REACHES_NEW_TASKS}`)
+    write('save', () => api.saveKnowledgeFile(user.id, current.name, draft), `Saved. ${REACHES_NEW_TASKS}`)
 
   const remove = (current: KnowledgeFile) => {
     if (!window.confirm(`Delete ${current.name} from the knowledge base of ${user.name}?`)) return
-    void write('Deleting…', () => api.deleteKnowledgeFile(user.id, current.name), 'Deleted. Tasks already started keep it.')
+    void write('delete', () => api.deleteKnowledgeFile(user.id, current.name), 'Deleted. Tasks already started keep it.')
   }
 
   const nameId = `knowledge-${user.id}-name`
@@ -196,7 +197,7 @@ export function KnowledgeFileEditor({
             disabled={busy !== null}
             onChange={(e) => {
               setName(e.target.value)
-              onEdit()
+              onNote(null)
             }}
             style={{ ...input, fontFamily: font.mono, fontSize: 13 }}
           />
@@ -210,7 +211,7 @@ export function KnowledgeFileEditor({
         disabled={busy !== null}
         onChange={(e) => {
           setDraft(e.target.value)
-          onEdit()
+          onNote(null)
         }}
         style={{ ...textarea, fontFamily: font.mono, fontSize: 13, lineHeight: '19px' }}
       />
@@ -218,7 +219,7 @@ export function KnowledgeFileEditor({
         {file ? (
           <>
             <Button kind="primary" onClick={() => void save(file)} disabled={busy !== null || !dirty}>
-              {busy === 'Saving…' ? busy : 'Save'}
+              {busy === 'save' ? BUSY_LABEL.save : 'Save'}
             </Button>
             {dirty && busy === null && (
               <Button kind="ghost" onClick={() => setDraft(file.content)}>
@@ -228,7 +229,7 @@ export function KnowledgeFileEditor({
           </>
         ) : (
           <Button kind="primary" onClick={() => void create()} disabled={busy !== null || !name.trim()}>
-            {busy ?? 'Create'}
+            {busy === 'create' ? BUSY_LABEL.create : 'Create'}
           </Button>
         )}
         <Button kind="outline" onClick={onClose} disabled={busy !== null}>
@@ -236,7 +237,7 @@ export function KnowledgeFileEditor({
         </Button>
         {file && (
           <Button kind="danger" onClick={() => remove(file)} disabled={busy !== null}>
-            {busy === 'Deleting…' ? busy : 'Delete'}
+            {busy === 'delete' ? BUSY_LABEL.delete : 'Delete'}
           </Button>
         )}
         {note && <StatusNote note={note} />}
