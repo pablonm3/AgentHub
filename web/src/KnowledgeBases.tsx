@@ -1,0 +1,254 @@
+// The "Knowledge bases" section of Settings: the md files of each AI user's knowledge base in the
+// private folder, and an editor for one open file per AI user. The server checks every name, so its
+// refusal message is what Pablo reads.
+
+import { useEffect, useState } from 'react'
+import { api, errorMessage, type KnowledgeDeletion, type KnowledgeFile, type User } from './api'
+import { loadKnowledge, useAppState } from './store'
+import { color, font, input, sectionHeading, textarea } from './theme'
+import { Avatar, Button, Card, FieldLabel } from './ui'
+
+interface Note {
+  ok: boolean
+  text: string
+}
+
+const REACHES_NEW_TASKS = 'Tasks started from now on have it in their instructions.'
+
+/** A write's note: its warning when the change was saved but not pushed, else `done`. */
+function noteOf(result: { warning?: string }, done: string): Note {
+  return result.warning ? { ok: false, text: result.warning } : { ok: true, text: done }
+}
+
+const mutedLine = { margin: 0, color: color.muted, fontSize: 13 } as const
+
+export default function KnowledgeBases({ users }: { users: User[] }) {
+  const { knowledge } = useAppState()
+  useEffect(() => {
+    void loadKnowledge()
+  }, [])
+
+  return (
+    <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <h2 style={sectionHeading}>Knowledge bases</h2>
+      <p style={mutedLine}>
+        Markdown files loaded into each AI user's instructions when one of its tasks starts; the AI user may add files.
+        Stored in the private folder; every change here is committed and pushed.
+      </p>
+      {users.map((u) => (
+        <KnowledgeCard key={u.id} user={u} names={knowledge ? (knowledge[u.id] ?? []) : null} />
+      ))}
+    </section>
+  )
+}
+
+/** The open file of a card: one read from the server, or a new one not created yet. */
+type Opened = KnowledgeFile | 'new' | null
+
+function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) {
+  const [opened, setOpened] = useState<Opened>(null)
+  const [dirty, setDirty] = useState(false)
+  const [note, setNote] = useState<Note | null>(null)
+  const openName = opened && opened !== 'new' ? opened.name : null
+
+  const mayDropDraft = () =>
+    !dirty || window.confirm(openName ? `Drop your unsaved changes to ${openName}?` : 'Drop the new file you have not created?')
+
+  const show = (next: Opened, nextNote: Note | null = null) => {
+    setOpened(next)
+    setDirty(false)
+    setNote(nextNote)
+  }
+
+  const open = async (name: string) => {
+    if (!mayDropDraft()) return
+    try {
+      // read on every click: a session or a pull may have changed the file since
+      show(await api.knowledgeFile(user.id, name))
+    } catch (err) {
+      show(null, { ok: false, text: errorMessage(err) })
+    }
+  }
+
+  return (
+    <Card>
+      <div role="group" aria-label={`Knowledge base of ${user.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600 }}>
+          <Avatar user={user} size={26} ring="none" />
+          {user.name}
+          <span style={{ color: color.muted, fontWeight: 400, fontFamily: font.mono, fontSize: 12 }}>@{user.handle}</span>
+        </h3>
+        {names === null ? (
+          <p style={mutedLine}>Loading…</p>
+        ) : names.length === 0 ? (
+          <p style={mutedLine}>No files yet.</p>
+        ) : (
+          <ul style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: 0, padding: 0, listStyle: 'none' }}>
+            {names.map((name) => (
+              <li key={name}>
+                <Button
+                  kind={name === openName ? 'primary' : 'outline'}
+                  compact
+                  aria-pressed={name === openName}
+                  onClick={() => void open(name)}
+                  style={{ fontFamily: font.mono, fontWeight: 500 }}
+                >
+                  {name}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {opened !== 'new' && (
+          <div>
+            <Button kind="ghost" compact onClick={() => mayDropDraft() && show('new')}>
+              New file
+            </Button>
+          </div>
+        )}
+        {opened !== null && (
+          <KnowledgeFileEditor
+            key={openName ?? 'new'}
+            user={user}
+            file={opened === 'new' ? null : opened}
+            note={note}
+            onDirtyChange={setDirty}
+            onEdit={() => setNote(null)}
+            onWritten={show}
+            onError={(text) => setNote({ ok: false, text })}
+            onClose={() => mayDropDraft() && show(null)}
+          />
+        )}
+        {opened === null && note && <StatusNote note={note} />}
+      </div>
+    </Card>
+  )
+}
+
+export function KnowledgeFileEditor({
+  user,
+  file,
+  note,
+  onDirtyChange,
+  onEdit,
+  onWritten,
+  onError,
+  onClose,
+}: {
+  user: User
+  /** The open file; null for a new one. */
+  file: KnowledgeFile | null
+  note: Note | null
+  onDirtyChange: (dirty: boolean) => void
+  /** Pablo changed the name or the content. */
+  onEdit: () => void
+  /** A create, save or delete succeeded: the file to show now (null after a delete) and its note. */
+  onWritten: (file: KnowledgeFile | null, note: Note) => void
+  onError: (message: string) => void
+  onClose: () => void
+}) {
+  const [name, setName] = useState('')
+  const [draft, setDraft] = useState(file?.content ?? '')
+  const [busy, setBusy] = useState<string | null>(null)
+  const dirty = file ? draft !== file.content : name !== '' || draft !== ''
+
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
+
+  const write = async (busyLabel: string, request: () => Promise<KnowledgeFile | KnowledgeDeletion>, done: string) => {
+    setBusy(busyLabel)
+    try {
+      const result = await request()
+      onWritten('deleted' in result ? null : result, noteOf(result, done))
+      void loadKnowledge()
+    } catch (err) {
+      onError(errorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const create = () =>
+    write('Creating…', () => api.createKnowledgeFile(user.id, name.trim(), draft), `Created. ${REACHES_NEW_TASKS}`)
+
+  const save = (current: KnowledgeFile) =>
+    write('Saving…', () => api.saveKnowledgeFile(user.id, current.name, draft), `Saved. ${REACHES_NEW_TASKS}`)
+
+  const remove = (current: KnowledgeFile) => {
+    if (!window.confirm(`Delete ${current.name} from the knowledge base of ${user.name}?`)) return
+    void write('Deleting…', () => api.deleteKnowledgeFile(user.id, current.name), 'Deleted. Tasks already started keep it.')
+  }
+
+  const nameId = `knowledge-${user.id}-name`
+  const contentId = `knowledge-${user.id}-content`
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: `1px solid ${color.line}` }}>
+      {file ? (
+        <label htmlFor={contentId} style={{ fontFamily: font.mono, fontSize: 13, fontWeight: 600 }}>
+          {file.name}
+        </label>
+      ) : (
+        <>
+          <FieldLabel htmlFor={nameId}>File name</FieldLabel>
+          <input
+            id={nameId}
+            value={name}
+            placeholder="name.md"
+            disabled={busy !== null}
+            onChange={(e) => {
+              setName(e.target.value)
+              onEdit()
+            }}
+            style={{ ...input, fontFamily: font.mono, fontSize: 13 }}
+          />
+          <FieldLabel htmlFor={contentId}>Content</FieldLabel>
+        </>
+      )}
+      <textarea
+        id={contentId}
+        rows={8}
+        value={draft}
+        disabled={busy !== null}
+        onChange={(e) => {
+          setDraft(e.target.value)
+          onEdit()
+        }}
+        style={{ ...textarea, fontFamily: font.mono, fontSize: 13, lineHeight: '19px' }}
+      />
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+        {file ? (
+          <>
+            <Button kind="primary" onClick={() => void save(file)} disabled={busy !== null || !dirty}>
+              {busy === 'Saving…' ? busy : 'Save'}
+            </Button>
+            {dirty && busy === null && (
+              <Button kind="ghost" onClick={() => setDraft(file.content)}>
+                Discard changes
+              </Button>
+            )}
+          </>
+        ) : (
+          <Button kind="primary" onClick={() => void create()} disabled={busy !== null || !name.trim()}>
+            {busy ?? 'Create'}
+          </Button>
+        )}
+        <Button kind="outline" onClick={onClose} disabled={busy !== null}>
+          Close
+        </Button>
+        {file && (
+          <Button kind="danger" onClick={() => remove(file)} disabled={busy !== null}>
+            {busy === 'Deleting…' ? busy : 'Delete'}
+          </Button>
+        )}
+        {note && <StatusNote note={note} />}
+      </div>
+    </div>
+  )
+}
+
+function StatusNote({ note }: { note: Note }) {
+  return (
+    <span role="status" style={{ fontSize: 13, color: note.ok ? color.muted : color.errorInk, overflowWrap: 'anywhere' }}>
+      {note.text}
+    </span>
+  )
+}

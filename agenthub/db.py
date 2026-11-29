@@ -137,6 +137,10 @@ class Database:
         order = {u[0]: i for i, u in enumerate(SEED_USERS)}
         return sorted(self.all("SELECT * FROM users"), key=lambda u: order.get(u["id"], 99))
 
+    def other_ai_users(self, user_id: str) -> list[dict[str, Any]]:
+        """Whom that AI user can give a task to: every other AI user, in the order of `users()`."""
+        return [u for u in self.users() if u["kind"] == "ai" and u["id"] != user_id]
+
 
 def _migrations(version: int) -> list[tuple[int, Path]]:
     """The migration scripts that bring a file at `version` to VERSION, in order; a missing step is an error."""

@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import { api, errorMessage, type Login, type User } from './api'
+import KnowledgeBases from './KnowledgeBases'
 import { applyBoot, applyUser, useAppState } from './store'
 import { color, font, pageTitle, sectionHeading, textarea } from './theme'
-import { Avatar, Button, ErrorText, Select } from './ui'
+import { Avatar, Button, Card, ErrorText, Select } from './ui'
 
 export default function SettingsPage() {
   const { boot } = useAppState()
@@ -23,38 +24,24 @@ export default function SettingsPage() {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <h1 style={pageTitle}>Settings</h1>
-        <p style={{ margin: 0, color: color.muted }}>The default model, the AI users' role prompts and the Claude login.</p>
+        <p style={{ margin: 0, color: color.muted }}>
+          The default model, the AI users' role prompts and knowledge bases, and the Claude login.
+        </p>
       </div>
       <DefaultModel models={boot.models} value={boot.default_model} />
       <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <h2 style={sectionHeading}>Role prompts</h2>
         <p style={{ margin: 0, color: color.muted, fontSize: 13 }}>
-          Each AI user's prompt is used for every task started for it after you save.
+          Each AI user's prompt is used for every task started for it after you save. The other AI users see it as
+          this AI user's role, in their tasks started after you save.
         </p>
         {aiUsers.map((u) => (
           <PromptEditor key={u.id} user={u} />
         ))}
       </section>
+      <KnowledgeBases users={aiUsers} />
       <LoginStatus fallback={boot.login} />
     </main>
-  )
-}
-
-function Card({ children }: { children: ReactNode }) {
-  return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 10,
-        padding: 16,
-        background: color.surface,
-        border: `1px solid ${color.line}`,
-        borderRadius: 12,
-      }}
-    >
-      {children}
-    </div>
   )
 }
 

@@ -291,6 +291,25 @@ export function EmptyState({ children, compact = false }: { children: ReactNode;
   )
 }
 
+/** The white box that holds one setting or one AI user's entry on the Settings page. */
+export function Card({ children }: { children: ReactNode }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        padding: 16,
+        background: color.surface,
+        border: `1px solid ${color.line}`,
+        borderRadius: 12,
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
 /** A form's error line, announced to screen readers. */
 export function ErrorText({ children }: { children: ReactNode }) {
   return (

@@ -118,6 +118,12 @@ class App:
         assert r.status_code == status, r.text
         return r.json()
 
+    def delete(self, path: str, status: int = 200) -> dict:
+        # sent with a JSON body: the server refuses a mutation without a JSON content type
+        r = self.client.request("DELETE", path, json={})
+        assert r.status_code == status, r.text
+        return r.json()
+
     def get(self, path: str, status: int = 200) -> dict:
         r = self.client.get(path)
         assert r.status_code == status, r.text

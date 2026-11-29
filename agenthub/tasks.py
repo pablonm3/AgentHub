@@ -232,7 +232,8 @@ class Tasks:
         check_model(self.hub.config, model)
         if not first_message.strip():
             raise HubError("a task needs a first message", 422)
-        system_prompt = self.hub.sessions.compose_system_prompt(ai)
+        # the other AI users are read now, not cached, so a changed role or user shows in the next task
+        system_prompt = self.hub.sessions.compose_system_prompt(ai, self.db.other_ai_users(ai["id"]))
         now = now_iso()
         with self.lock:
             try:
@@ -553,6 +554,8 @@ class Tasks:
         self._publish(task_id)
         self.hub.events.publish("tickets")
         self.hub.events.publish("activity")
+        # unconditional: a session that pushed its own knowledge file leaves the sync nothing to report
+        self.hub.events.publish("knowledge")
 
     def _what_parent_hears(self, task_id: int, active: ActiveTurn, outcome: TurnOutcome, structured: dict | None, reply: str) -> str | None:
         """What this turn's message is for the task's parent: `question`, `result` or nothing. Called with the lock held."""

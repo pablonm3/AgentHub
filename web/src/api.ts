@@ -219,6 +219,22 @@ export type NewTicket =
 
 export type TaskFilter = TaskStatus | 'all'
 
+/** One file of an AI user's knowledge base, as read from the private folder or as just written to it. */
+export interface KnowledgeFile {
+  user_id: string
+  name: string
+  content: string
+  /** Set when the change is saved in the private folder but was not pushed: the reason. */
+  warning?: string
+}
+
+export interface KnowledgeDeletion {
+  user_id: string
+  name: string
+  deleted: true
+  warning?: string
+}
+
 /** A refused request: `message` is the server's text, `body` the parsed answer. */
 export class ApiError extends Error {
   readonly status: number
@@ -261,7 +277,7 @@ function messageOf(status: number, statusText: string, body: unknown): string {
   return `Request failed: ${status} ${statusText}`.trim()
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, headers: { Accept: 'application/json' } }
   if (method !== 'GET') {
     // The server refuses a mutation without a JSON body, so even an empty one is sent as {}.
@@ -290,6 +306,10 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?:
 const get = <T>(path: string) => request<T>('GET', path)
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
 const patch = <T>(path: string, body: unknown) => request<T>('PATCH', path, body)
+const del = <T>(path: string) => request<T>('DELETE', path)
+
+const knowledgeUrl = (userId: string, name: string) =>
+  `/api/knowledge/${encodeURIComponent(userId)}/${encodeURIComponent(name)}`
 
 export const api = {
   bootstrap: () => get<Bootstrap>('/api/bootstrap'),
@@ -322,10 +342,19 @@ export const api = {
   settings: () => get<{ default_model: string }>('/api/settings'),
   updateSettings: (default_model: string) => patch<{ default_model: string }>('/api/settings', { default_model }),
   login: () => get<Login>('/api/login'),
+
+  /** The file names of every AI user's knowledge base, by user id. */
+  knowledge: () => get<{ knowledge: Record<string, string[]> }>('/api/knowledge'),
+  knowledgeFile: (userId: string, name: string) => get<KnowledgeFile>(knowledgeUrl(userId, name)),
+  createKnowledgeFile: (userId: string, name: string, content: string) =>
+    post<KnowledgeFile>(`/api/knowledge/${encodeURIComponent(userId)}`, { name, content }),
+  saveKnowledgeFile: (userId: string, name: string, content: string) =>
+    patch<KnowledgeFile>(knowledgeUrl(userId, name), { content }),
+  deleteKnowledgeFile: (userId: string, name: string) => del<KnowledgeDeletion>(knowledgeUrl(userId, name)),
 }
 
 export interface ServerEvent {
-  topic: 'tickets' | 'tasks' | 'activity' | 'settings' | 'users' | 'projects' | 'usage'
+  topic: 'tickets' | 'tasks' | 'activity' | 'settings' | 'users' | 'projects' | 'usage' | 'knowledge'
   id?: number
 }
 
