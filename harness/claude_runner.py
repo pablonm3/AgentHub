@@ -29,6 +29,9 @@ HOOK = Path(__file__).resolve().parent / "hooks" / "deny_harness_write.py"
 CHAT_DONE_HOOK = Path(__file__).resolve().parent / "hooks" / "chat_done.py"
 
 CHAT_POLL_S = 0.3         # how often the open chat is checked for the done marker
+# where Claude Code looks for instructions in a folder above the session's own
+ANCESTOR_INSTRUCTIONS = ("CLAUDE.md", ".claude/CLAUDE.md")
+
 CHAT_CLOSE_DELAY_S = 1.0  # after the marker: time for the chat to finish drawing its last reply
 CHAT_TERM_GRACE_S = 10.0  # after SIGTERM: time for the chat to clean up before SIGKILL
 
@@ -61,8 +64,10 @@ def _run_settings(layout: Layout, protected: list[Path] | None = None) -> dict:
     return {
         "permissions": {"deny": deny},
         # the CLAUDE.md of the root and of the folders above it hold instructions for sessions opened
-        # there; a worktree below the root would load them into steps and chats, so exclude them all
-        "claudeMdExcludes": [str(folder / "CLAUDE.md") for folder in (layout.root, *layout.root.parents)],
+        # there; a worktree below the root would load them into steps and chats, so exclude them all.
+        # Claude Code reads `<folder>/.claude/CLAUDE.md` the same way, which for the home folder is the
+        # human's own `~/.claude/CLAUDE.md`
+        "claudeMdExcludes": [str(folder / name) for name in ANCESTOR_INSTRUCTIONS for folder in (layout.root, *layout.root.parents)],
         "hooks": {
             "PreToolUse": [
                 {

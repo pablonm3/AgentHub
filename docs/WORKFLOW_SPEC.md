@@ -631,7 +631,7 @@ projects:
 
 `agentmds/GENERAL.md` documents the three roots and the CLI (`agenthub-harness run | resume | status`, `agenthub-harness obs status | mcp-config`, `agenthub-harness link <project> <worktree>`, `agenthub-harness project add | list`, `agenthub-harness --help`) so every step and AI user session knows the commands exist and can run them directly. Plain operations therefore need no skill; a skill is only written where the task needs a procedure and judgement, which is why there is an `obs-query` skill.
 
-Claude Code also loads `CLAUDE.md` from every ancestor of the cwd, and the worktrees live under the data root, so the step settings file (5.1) sets `claudeMdExcludes` to the `CLAUDE.md` of the code root and of every ancestor folder of it. Steps run with `--setting-sources project,local`, so the human's user settings do not reach them either.
+Claude Code also loads `CLAUDE.md` and `.claude/CLAUDE.md` from every ancestor of the cwd, and the worktrees live under the data root, so the step settings file (5.1) sets `claudeMdExcludes` to both files of the code root and of every ancestor folder of it. For the home folder the second one is the human's own `~/.claude/CLAUDE.md`, which reaches a session this way even without the user settings. Steps run with `--setting-sources project,local`, so the human's user settings do not reach them either.
 
 Result: a step in a webapp worktree sees the general and the webapp skills and instructions, and nothing from the human's own Claude setup. No index file has to be read by the model. (A root index that the model reads each session was considered and rejected: it relies on the model, costs context, and does not register skills as slash commands.)
 
