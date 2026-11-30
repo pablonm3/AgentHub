@@ -13,7 +13,7 @@ import pytest
 import harness
 from harness import cli
 from harness.config import load_manifest
-from harness.link import link_worktree
+from harness.link import INSTRUCTIONS_INTRO, instruction_files, instructions_text, link_worktree
 from harness.observability import Observability
 from harness.paths import Layout, layout_from_env
 from harness.project import project_add
@@ -131,6 +131,41 @@ def test_link_worktree_links_general_and_project_skills_and_writes_the_three_imp
     assert report
     assert link_worktree(layout, load_manifest(layout), "demo", worktree) == []
     assert exclude.read_text().splitlines().count(".claude/skills/") == 1
+
+
+def test_instructions_text_holds_the_files_of_the_imports_in_their_order(tmp_path):
+    # Constraint: the imports of a worktree's CLAUDE.md name files outside the worktree, and Claude Code loads
+    #             such an import only after a person approved it in a dialog, per project and per machine. A step
+    #             has nobody to ask: in bridge-test-debug-flag_1 only 1 of 14 steps opened GENERAL.md. The same
+    #             files therefore go into the system prompt as text.
+    # Input: GENERAL.md, the demo project's AGENTS.md and the private agents.md; then without the private
+    #        agents.md; then without the project's AGENTS.md too; then with no file at all
+    # Expected output: the intro, then each file as "Contents of <path>:" and its text, in the order of the
+    #                  imports and separated by one empty line; a missing file leaves no trace; "" when none exists
+    layout = _three_roots(tmp_path)
+    general, agentsmd, private = layout.general_md, layout.agentmds / "demo" / "AGENTS.md", layout.private_root / "agents.md"
+    general.parent.mkdir(parents=True)
+    general.write_text("# general\n\nNever edit the spec.\n\n")
+    agentsmd.parent.mkdir(parents=True)
+    agentsmd.write_text("# demo\n\nRun tests with `true`.\n")
+    private.write_text("\n# private rules\n")
+    layout.manifest.write_text("projects:\n  demo:\n    repo: none\n")
+    manifest = load_manifest(layout)
+
+    assert instruction_files(layout, manifest, "demo") == [general, agentsmd, private]
+    assert instructions_text(layout, manifest, "demo") == (
+        f"{INSTRUCTIONS_INTRO}\n\n"
+        f"Contents of {general}:\n\n# general\n\nNever edit the spec.\n\n"
+        f"Contents of {agentsmd}:\n\n# demo\n\nRun tests with `true`.\n\n"
+        f"Contents of {private}:\n\n# private rules\n"
+    )
+    private.unlink()
+    assert instruction_files(layout, manifest, "demo") == [general, agentsmd]
+    assert instructions_text(layout, manifest, "demo").endswith(f"Contents of {agentsmd}:\n\n# demo\n\nRun tests with `true`.\n")
+    agentsmd.unlink()
+    assert instructions_text(layout, manifest, "demo") == f"{INSTRUCTIONS_INTRO}\n\nContents of {general}:\n\n# general\n\nNever edit the spec.\n"
+    general.unlink()
+    assert instructions_text(layout, manifest, "demo") == ""
 
 
 def _fake_docker(tmp_path: Path, monkeypatch) -> Path:

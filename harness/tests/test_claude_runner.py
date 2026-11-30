@@ -40,15 +40,21 @@ def test_step_env_waits_for_background_subagents(tmp_path: Path, monkeypatch: py
 
 def test_step_settings_exclude_the_claude_md_of_the_root_and_its_ancestors(tmp_path: Path) -> None:
     # Constraint: the CLAUDE.md of the root and of every folder above it holds instructions for sessions opened
-    #             there; the worktrees below the root must not load them into steps.
+    #             there; the worktrees below the root must not load them into steps. Claude Code reads
+    #             `<folder>/.claude/CLAUDE.md` the same way, and for the home folder that file is the human's
+    #             own `~/.claude/CLAUDE.md`: the plan step of bridge-test-debug-flag_1 opened a file it named.
     # Input: a layout rooted at tmp_path/repo.
-    # Expected output: claudeMdExcludes names CLAUDE.md of the root, then of each ancestor up to /; deny rules
-    #                  still cover the protected paths.
+    # Expected output: claudeMdExcludes names CLAUDE.md of the root, then of each ancestor up to /, then
+    #                  .claude/CLAUDE.md of the same folders in the same order; deny rules still cover the
+    #                  protected paths.
     root = tmp_path / "repo"
+    folders = (root, *root.parents)
     settings = json.loads(write_step_settings(Layout(root), tmp_path / "s.json").read_text())
-    assert settings["claudeMdExcludes"] == [str(folder / "CLAUDE.md") for folder in (root, *root.parents)]
-    assert settings["claudeMdExcludes"][:2] == [str(root / "CLAUDE.md"), str(tmp_path / "CLAUDE.md")]
-    assert settings["claudeMdExcludes"][-1] == "/CLAUDE.md"
+    excludes = settings["claudeMdExcludes"]
+    assert excludes == [str(f / "CLAUDE.md") for f in folders] + [str(f / ".claude" / "CLAUDE.md") for f in folders]
+    assert excludes[:2] == [str(root / "CLAUDE.md"), str(tmp_path / "CLAUDE.md")]
+    assert excludes[len(folders) - 1] == "/CLAUDE.md" and excludes[-1] == "/.claude/CLAUDE.md"
+    assert str(tmp_path / ".claude" / "CLAUDE.md") in excludes
     assert any(rule.startswith("Edit(") and "skills" in rule for rule in settings["permissions"]["deny"])
 
 

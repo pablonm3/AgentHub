@@ -795,6 +795,59 @@ def test_rejects_unknown_on_rate_limit_value(root):
     assert not (root / "runs" / "demo-feat_1").exists()
 
 
+def test_every_step_and_chat_gets_the_instruction_files_in_its_system_prompt(root, monkeypatch):
+    # Constraint: the worktree's CLAUDE.md imports files outside the worktree, and Claude Code loads such an
+    #             import only after a person approved it in a dialog. A step has nobody to ask, so it saw three
+    #             paths and no text: in bridge-test-debug-flag_1 only 1 of 14 steps opened GENERAL.md. A step
+    #             may add to the project's AGENTS.md, and the next step works by the new text.
+    # Input: GENERAL.md, the project's AGENTS.md and the private agents.md; a run to done in which AGENTS.md
+    #        gets one more line while step 5 runs
+    # Expected output: every AI step was launched with --append-system-prompt-file naming
+    #                  <its transcript>.instructions.md, which holds the three files in the order of the imports;
+    #                  the files of steps 4 and 5 lack the new line, step 6's has it; both gate chats got the
+    #                  text, new line included, with --append-system-prompt
+    general, agentsmd, private = root / "agentmds" / "GENERAL.md", root / "agentmds" / "demo" / "AGENTS.md", root / "agents.md"
+    general.write_text("# general\n\nNever edit the spec.\n")
+    private.write_text("# private\n\nCommit and push the private folder.\n")
+    _scenario(root, monkeypatch, {"triage": ["done"]})
+    import harness.orchestrator as orch_mod
+
+    real_run_step, real_run_chat = orch_mod.run_step, orch_mod.run_chat
+    chats: list[list[str]] = []
+
+    def run_step(**kwargs):
+        if kwargs["transcript"].name == "05.jsonl":
+            agentsmd.write_text(agentsmd.read_text() + "Lint with `ruff`.\n")
+        return real_run_step(**kwargs)
+
+    def run_chat(**kwargs):
+        chats.append(kwargs["extra_args"])
+        return real_run_chat(**kwargs)
+
+    monkeypatch.setattr(orch_mod, "run_step", run_step)
+    monkeypatch.setattr(orch_mod, "run_chat", run_chat)
+    st = _run(root)
+    assert st.status == "done", st.get("error")
+    transcripts = [root / e["transcript"] for e in st["executions"] if e.get("transcript")]
+    assert len(transcripts) >= 14
+    for transcript in transcripts:
+        argv = json.loads(transcript.read_text().splitlines()[0])["argv"]
+        given = transcript.with_suffix(".instructions.md")
+        assert argv[argv.index("--append-system-prompt-file") + 1] == str(given), transcript.name
+        text = given.read_text()
+        parts = [f"Contents of {general}:\n\n# general", f"Contents of {agentsmd}:\n\n# demo", f"Contents of {private}:\n\n# private"]
+        assert [text.count(p) for p in parts] == [1, 1, 1], transcript.name
+        assert sorted(parts, key=text.index) == parts, transcript.name
+    log = root / "runs" / "demo-feat_1" / "log"
+    assert "Lint with `ruff`." not in (log / "04.instructions.md").read_text()
+    assert "Lint with `ruff`." not in (log / "05.instructions.md").read_text()
+    assert "Lint with `ruff`." in (log / "06.instructions.md").read_text()
+    assert len(chats) == 2
+    for flag, text in chats:
+        assert flag == "--append-system-prompt"
+        assert "Never edit the spec." in text and "Lint with `ruff`." in text and "Commit and push the private folder." in text
+
+
 def test_interrupted_step_then_resume(root, monkeypatch):
     # Constraint: an interrupted step that never reported a session has nothing to continue: it is re-run from
     #             scratch on resume as the next _v<k>, never over the old output.
