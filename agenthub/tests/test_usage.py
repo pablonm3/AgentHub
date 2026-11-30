@@ -1,5 +1,5 @@
 """The account's usage left: the server's last figure of each limit, from AI user turns, in the bootstrap
-(fake `claude`; the run-step path is in test_harness_bridge.py)."""
+(fake `claude`; the run-step path is in test_ui_bridge.py)."""
 
 import json
 import queue

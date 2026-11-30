@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agenthub.harness_bridge import BridgeRefused, HarnessBridge
+from agenthub.ui_bridge import BridgeRefused, UIBridge
 from harness.orchestrator import pending_question
 from agenthub.tests.conftest import wait_for
 
@@ -35,7 +35,7 @@ def _run_row(app, run_id):
 def _wait_gate(app, run_id, step_label, timeout=120):
     def at_gate():
         row = _run_row(app, run_id)
-        return row and row["pending_kind"] == "gate" and step_label in (app.hub.bridge.status(
+        return row and row["pending_kind"] == "gate" and step_label in (app.hub.ui_bridge.status(
             app.hub.tasks.get(row["task_id"]))[0]["current_step"] or "") and row
     return wait_for(at_gate, timeout, f"{run_id} at gate {step_label}")
 
@@ -80,7 +80,7 @@ def test_a_task_runs_the_harness_through_gate_1_and_gate_2(live, env):
 
     # only Pablo's reply releases the gate
     with pytest.raises(BridgeRefused):
-        live.hub.bridge.resume(live.hub.tasks.get(task_id), "demo-feat_1")
+        live.hub.ui_bridge.resume(live.hub.tasks.get(task_id), "demo-feat_1")
     env.scenario(turns=[{"commands": [_answer_command(live, "demo-feat_1", "Approved by Pablo.")]}])
     live.comment(ticket["id"], "Spec and plan look good, go ahead (kumquat).")
     _wait_gate(live, "demo-feat_1", "19", timeout=180)
@@ -132,7 +132,7 @@ def test_an_unknown_workflow_is_refused(app):
     t = app.ticket("On demo", assignee="pablo", project="demo")
     task = app.hub.tasks.create("engineer", "opus", "x", ticket_id=t["id"], origin="assignment")
     with pytest.raises(BridgeRefused, match="unknown workflow 'nope-v1'"):
-        app.hub.bridge.start(app.hub.tasks.get(task["id"]), "feat-a", "text", workflow="nope-v1")
+        app.hub.ui_bridge.start(app.hub.tasks.get(task["id"]), "feat-a", "text", workflow="nope-v1")
     assert app.hub.db.all("SELECT * FROM harness_runs") == []
 
 
@@ -140,16 +140,16 @@ def test_project_rules_of_start(app):
     t = app.ticket("On demo", assignee="pablo", project="demo")
     on_demo = app.hub.tasks.create("engineer", "opus", "x", ticket_id=t["id"], origin="assignment")
     with pytest.raises(BridgeRefused, match="ticket's project demo"):
-        app.hub.bridge.start(app.hub.tasks.get(on_demo["id"]), "feat-a", "text", project="draft")
+        app.hub.ui_bridge.start(app.hub.tasks.get(on_demo["id"]), "feat-a", "text", project="draft")
     d = app.ticket("On draft", assignee="pablo", project="draft")
     on_draft = app.hub.tasks.create("engineer", "opus", "x", ticket_id=d["id"], origin="assignment")
     with pytest.raises(BridgeRefused, match="not ready"):
-        app.hub.bridge.start(app.hub.tasks.get(on_draft["id"]), "feat-b", "text")
+        app.hub.ui_bridge.start(app.hub.tasks.get(on_draft["id"]), "feat-b", "text")
     free = app.post("/api/tasks", {"ai_user_id": "devops", "message": "x", "model": "opus"})
     with pytest.raises(BridgeRefused, match="must name the project"):
-        app.hub.bridge.start(app.hub.tasks.get(free["id"]), "feat-c", "text")
+        app.hub.ui_bridge.start(app.hub.tasks.get(free["id"]), "feat-c", "text")
     with pytest.raises(BridgeRefused, match="no project named"):
-        app.hub.bridge.start(app.hub.tasks.get(free["id"]), "feat-c", "text", project="nope")
+        app.hub.ui_bridge.start(app.hub.tasks.get(free["id"]), "feat-c", "text", project="nope")
     assert app.hub.db.all("SELECT * FROM harness_runs") == []
 
 
@@ -197,14 +197,14 @@ def test_tokens_follow_the_state_and_the_exit_syncs_the_private_folder(app, env)
         " VALUES ('stub_1', ?, 'feature-v1', 'stub', 'demo', 'running', ?, '2026-01-01T00:00:00Z')",
         (task["id"], proc.pid),
     )
-    app.hub.bridge._procs["stub_1"] = proc
-    assert app.hub.bridge.refresh_tokens("stub_1")
+    app.hub.ui_bridge._procs["stub_1"] = proc
+    assert app.hub.ui_bridge.refresh_tokens("stub_1")
     assert app.task(task["id"])["harness_tokens"] == 1000
-    assert not app.hub.bridge.refresh_tokens("stub_1")  # idempotent
+    assert not app.hub.ui_bridge.refresh_tokens("stub_1")  # idempotent
     state_file.write_text(json.dumps({"status": "done", "feature": "stub",
                                       "executions": [{"tokens": tokens}, {"tokens": {**tokens, "input": 1010}}]}))
     (env.private / "from_a_step.md").write_text("added by a step\n")
-    app.hub.bridge._watch("stub_1")
+    app.hub.ui_bridge._watch("stub_1")
     assert app.task(task["id"])["harness_tokens"] == 3000
     log = subprocess.run(["git", "log", "--format=%s", "main"], cwd=env.private_remote, capture_output=True, text=True).stdout
     files = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=env.private_remote,
@@ -235,13 +235,13 @@ def test_the_usage_in_a_runs_state_reaches_the_bootstrap(app):
          "read_at": "2026-11-25T14:03:07Z"},
     ]
     state_file.write_text(json.dumps({"status": "running", "feature": "stub", "executions": [], "usage": usage}))
-    assert app.hub.bridge.refresh_usage("stub_1")
+    assert app.hub.ui_bridge.refresh_usage("stub_1")
     assert app.get("/api/bootstrap")["usage"] == usage
-    assert not app.hub.bridge.refresh_usage("stub_1")
+    assert not app.hub.ui_bridge.refresh_usage("stub_1")
     state_file.write_text(json.dumps({"status": "running", "feature": "stub", "executions": []}))
-    assert not app.hub.bridge.refresh_usage("stub_1")
+    assert not app.hub.ui_bridge.refresh_usage("stub_1")
     state_file.write_text(json.dumps({"status": "running", "feature": "stub", "executions": [], "usage": "seven_day"}))
-    assert not app.hub.bridge.refresh_usage("stub_1")
+    assert not app.hub.ui_bridge.refresh_usage("stub_1")
     assert app.get("/api/bootstrap")["usage"] == usage
 
 
@@ -250,7 +250,7 @@ def test_a_running_step_updates_the_usage_before_it_ends(live, env, monkeypatch)
     # Input: a task starts a run whose steps report Week 0.23 and whose step 4 stays open 5 s after that event;
     #        the bridge polls every 0.2 s; the turn itself reports no figure.
     # Expected output: the bootstrap shows Week 0.23 while state.json still has step 4 running; Stop ends the run.
-    monkeypatch.setattr(HarnessBridge, "poll_s", 0.2)
+    monkeypatch.setattr(UIBridge, "poll_s", 0.2)
     resets_at = int(time.time()) + 86400
     Path(env.vars["FAKE_CLAUDE_SCENARIO"]).write_text(json.dumps({"rate_limit_info": _week_info(0.23, resets_at),
                                                                   "hold_s": {"4": 5}}))
@@ -263,7 +263,7 @@ def test_a_running_step_updates_the_usage_before_it_ends(live, env, monkeypatch)
     assert (week["used"], week["resets_at"], week["reached"]) == (0.23, resets_at, False)
     assert (state["current"], state["steps"]["4"]["status"]) == ("4", "running")
     live.post(f"/api/tasks/{task_id}/stop")
-    wait_for(lambda: not live.hub.bridge._alive("usage-feat_1"), 30, "the run to stop")
+    wait_for(lambda: not live.hub.ui_bridge._alive("usage-feat_1"), 30, "the run to stop")
 
 
 # ---------------------------------------------------------------- a child task's run answers to its parent task
@@ -322,12 +322,12 @@ def test_a_child_tasks_gates_go_to_its_parent_whose_reply_releases_them(live, en
     # AC27: the decision file says answered, but neither the parent nor Pablo wrote; a third task's line does not count
     subprocess.run([sys.executable, str(ANSWER), str(live.config.layout().run_dir("child-feat_1")), "Approved."], check=True)
     with pytest.raises(BridgeRefused, match=f"only a reply of Engineer \\(task {parent_id}\\) or of Pablo"):
-        live.hub.bridge.resume(live.hub.tasks.get(child_id), "child-feat_1")
+        live.hub.ui_bridge.resume(live.hub.tasks.get(child_id), "child-feat_1")
     third = live.post("/api/tasks", {"ai_user_id": "data_scientist", "message": "x", "model": "opus"})
     live.wait_task(third["id"])
     live.hub.tasks.add_event(child_id, "ai_user", "Approved by a stranger.", from_task_id=third["id"])
     with pytest.raises(BridgeRefused):
-        live.hub.bridge.resume(live.hub.tasks.get(child_id), "child-feat_1")
+        live.hub.ui_bridge.resume(live.hub.tasks.get(child_id), "child-feat_1")
     assert _run_row(live, "child-feat_1")["pending_kind"] == "gate"
 
     # AC26: Pablo tells the parent; the parent's reply reaches the child with the gate's instructions and releases it

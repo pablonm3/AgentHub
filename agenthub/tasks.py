@@ -285,7 +285,7 @@ class Tasks:
                 active.stopped = True
                 if active.proc:
                     _terminate(active.proc)
-            self.hub.bridge.stop_runs(task_id)
+            self.hub.ui_bridge.stop_runs(task_id)
             self._set_status(task_id, "waiting_on_user", reason=None)
             self.add_event(task_id, "system", "Stopped by Pablo")
         self._publish(task_id)
@@ -332,7 +332,7 @@ class Tasks:
         return bool(changed)
 
     def set_waiting(self, task_id: int, reason: str | None = None) -> None:
-        """Used by the harness bridge when a gate is posted (AC28)."""
+        """Used by the UI bridge when a gate is posted (AC28)."""
         with self.lock:
             task = self.get(task_id)
             if task and task["status"] in ("running", "done") and task_id not in self._active:
@@ -347,7 +347,7 @@ class Tasks:
                 return
             if self._queued(task_id):
                 self._kick(task_id)
-            elif not self.hub.bridge.has_live_run(task_id):
+            elif not self.hub.ui_bridge.has_live_run(task_id):
                 self._set_status(task_id, "waiting_on_user", reason=None)
         self._publish(task_id)
 
@@ -417,7 +417,7 @@ class Tasks:
             else:
                 head = "From AgentHub:"
             parts.append(f"{head}\n\n{e['text'].strip()}")
-        return self.hub.bridge.reply_prefix(task, events) + "\n\n---\n\n".join(parts)
+        return self.hub.ui_bridge.reply_prefix(task, events) + "\n\n---\n\n".join(parts)
 
     def sender_name(self, task_id: int | None) -> str:
         """`DevOps (task 14)`: how a message from another task names its sender."""
@@ -561,10 +561,10 @@ class Tasks:
         """What this turn's message is for the task's parent: `question`, `result` or nothing. Called with the lock held."""
         if not reply or active.stopped or not outcome.ok:
             return None  # a stopped or failed turn tells nobody
-        if self.hub.bridge.has_live_run(task_id):
+        if self.hub.ui_bridge.has_live_run(task_id):
             return None  # a progress note while the task's harness run works
         stated = structured["status"] if structured else "waiting_on_user"  # the status the turn ends with
-        if stated == "waiting_on_user" or self.hub.bridge.pending_gate(task_id):
+        if stated == "waiting_on_user" or self.hub.ui_bridge.pending_gate(task_id):
             return "question"  # a task cannot be done while its gate waits
         if stated == "done":
             return "result"
@@ -578,10 +578,10 @@ class Tasks:
             self._kick(task_id)
         elif active.stopped or task["status"] != "running":
             pass  # stop already set the status
-        elif self.hub.bridge.pending_gate(task_id):
+        elif self.hub.ui_bridge.pending_gate(task_id):
             # a posted gate waits on Pablo's reply
             self._set_status(task_id, "waiting_on_user", reason=reason)
-        elif self.hub.bridge.has_live_run(task_id) and outcome.ok:
+        elif self.hub.ui_bridge.has_live_run(task_id) and outcome.ok:
             # a live harness run keeps the task running
             self.db.run("UPDATE tasks SET status_reason = ? WHERE id = ?", (reason, task_id))
         else:
