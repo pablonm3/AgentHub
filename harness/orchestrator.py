@@ -31,7 +31,7 @@ from .claude_runner import (
     write_step_settings,
 )
 from .config import DEFAULTS_FALLBACK, Manifest, Step, Workflow, load_defaults, load_manifest, load_workflow
-from .link import link_worktree
+from .link import instructions_text, link_worktree
 from .mcp_processes import TAG_VAR, Leftovers, new_tag, stopped_at_session_end
 from .naming import (
     body_without_frontmatter,
@@ -181,6 +181,27 @@ class Orchestrator:
         constructing an orchestrator (pending_question) writes nothing."""
         write_step_settings(self.layout, self.settings_file)
         write_chat_settings(self.layout, self.chat_settings_file)
+
+    def _step_instructions(self, transcript: Path) -> list[str]:
+        """The arguments that put the run's instruction files (6.1) into a step's system prompt.
+
+        The text is read at every launch, so a step sees what an earlier one added to the project's
+        AGENTS.md, and it is kept next to the transcript as the record of what the step was given. A
+        continued session keeps the text it started with: Claude Code records a conversation's system
+        prompt on its first request.
+        """
+        text = instructions_text(self.layout, self.manifest, self.project.name)
+        if not text:
+            return []
+        given = transcript.with_suffix(".instructions.md")
+        given.parent.mkdir(parents=True, exist_ok=True)
+        given.write_text(text)
+        return ["--append-system-prompt-file", str(given)]
+
+    def _chat_instructions(self) -> list[str]:
+        """The same text for a chat, as an argument: the file option is not documented for a session with a terminal."""
+        text = instructions_text(self.layout, self.manifest, self.project.name)
+        return ["--append-system-prompt", text] if text else []
 
     # ================================================================== construction
     @classmethod
@@ -508,6 +529,7 @@ class Orchestrator:
                     quiet=self.quiet,
                     resume_session=exe["session_id"] if continuing else None,
                     on_session=remember_session,
+                    extra_args=self._step_instructions(self.layout.root / exe["transcript"]),
                     on_event=note_usage,
                 )
             _report_mcp_leftovers(step, leftovers)
@@ -865,6 +887,7 @@ class Orchestrator:
             model=self._model_for(None),
             name=f"{st.run_id} · {pending['reason']}",
             done_marker=done_marker,
+            extra_args=self._chat_instructions(),
         )
         self._check_collector(quiet=True)
         return self._chat_outcome(pending)

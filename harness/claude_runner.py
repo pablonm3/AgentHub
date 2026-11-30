@@ -6,6 +6,7 @@ settings file denies Edit/Write on the harness paths and a PreToolUse hook enfor
 same boundary for Bash (write boundary, 5.1). Steps read project and local settings only,
 never the user's own (`--setting-sources project,local`). A chat gets the same settings plus
 a Stop hook that reports when the human's answer is recorded, so the harness can close the chat.
+The orchestrator gives a step and a chat the run's instruction files in the system prompt (6.1).
 """
 
 from __future__ import annotations
@@ -28,10 +29,10 @@ from .paths import Layout
 HOOK = Path(__file__).resolve().parent / "hooks" / "deny_harness_write.py"
 CHAT_DONE_HOOK = Path(__file__).resolve().parent / "hooks" / "chat_done.py"
 
-CHAT_POLL_S = 0.3         # how often the open chat is checked for the done marker
 # where Claude Code looks for instructions in a folder above the session's own
 ANCESTOR_INSTRUCTIONS = ("CLAUDE.md", ".claude/CLAUDE.md")
 
+CHAT_POLL_S = 0.3         # how often the open chat is checked for the done marker
 CHAT_CLOSE_DELAY_S = 1.0  # after the marker: time for the chat to finish drawing its last reply
 CHAT_TERM_GRACE_S = 10.0  # after SIGTERM: time for the chat to clean up before SIGKILL
 
@@ -414,11 +415,13 @@ def run_chat(
     model: str | None = None,
     name: str | None = None,
     done_marker: Path | None = None,
+    extra_args: list[str] | None = None,
 ) -> int:
     """Open an interactive Claude session (spec 5.7). Returns when it ends.
 
     The human ends it with /exit or Ctrl+D. With `done_marker`, the harness also ends it itself
     as soon as that file appears (the chat's Stop hook creates it once the answer is recorded).
+    `extra_args` go before the prompt.
     """
     cmd = [claude_bin(), "--permission-mode", permission_mode, "--add-dir", str(layout.root)]
     if settings_file:
@@ -427,6 +430,7 @@ def run_chat(
         cmd += ["--model", model]
     if name:
         cmd += ["--name", name]
+    cmd += extra_args or []
     cmd.append(prompt)
     if done_marker is None:
         return subprocess.run(cmd, cwd=cwd, env=env).returncode

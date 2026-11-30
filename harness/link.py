@@ -6,7 +6,10 @@ Skills:          <wt>/.claude/skills/<name> → skills/general/<name>, then
                  (a project skill replaces a general one of the same name); `.claude/skills/`
                  goes into the worktree's git exclude
 Instructions:    <wt>/CLAUDE.md importing GENERAL.md, the project AGENTS.md and
-                 <private root>/agents.md when it exists
+                 <private root>/agents.md when it exists. Claude Code loads an import of a
+                 file outside the session's folder only after a person approved it in a
+                 dialog, so a step gets the text of these files in its system prompt
+                 (`instructions_text`) and the imports only name where they are
 Codex (--codex): <wt>/.agents/skills/<name> links and <wt>/AGENTS.md link, skipping paths
                  the project already tracks.
 """
@@ -70,6 +73,32 @@ def _exclude_skills(worktree: Path, report: list[str]) -> None:
     report.append(f"exclude {SKILLS_EXCLUDE} in {exclude}")
 
 
+INSTRUCTIONS_INTRO = (
+    "The coding harness gives every step and chat of a run the files below in full. They are the "
+    "instructions of this run: follow them the way you follow a CLAUDE.md. The CLAUDE.md of the "
+    "worktree names the same files as imports, so there is no need to open them."
+)
+
+
+def instruction_files(layout: Layout, manifest: Manifest, project: str) -> list[Path]:
+    """The files every step and chat of a run on `project` works by, in the order they are given:
+    GENERAL.md, the project's AGENTS.md and `<private root>/agents.md` when it exists."""
+    private_md = layout.private_root / "agents.md"
+    files = [layout.general_md, layout.private_path(manifest.project(project).agentsmd)]
+    return files + ([private_md] if private_md.is_file() else [])
+
+
+def instructions_text(layout: Layout, manifest: Manifest, project: str) -> str:
+    """The text of the instruction files, for the system prompt of a step or a chat; "" when none exists.
+
+    The imports `link_worktree` writes do not deliver it: the files lie outside the worktree, and Claude
+    Code loads such an import only once a person approved it in a dialog, per project and per machine.
+    A step has nobody to ask, so its CLAUDE.md gives it three paths and none of the text.
+    """
+    parts = [f"Contents of {p}:\n\n{p.read_text().strip()}" for p in instruction_files(layout, manifest, project) if p.is_file()]
+    return "\n\n".join([INSTRUCTIONS_INTRO, *parts]) + "\n" if parts else ""
+
+
 def link_worktree(layout: Layout, manifest: Manifest, project: str, worktree: Path, codex: bool = False) -> list[str]:
     proj = manifest.project(project)
     report: list[str] = []
@@ -79,8 +108,7 @@ def link_worktree(layout: Layout, manifest: Manifest, project: str, worktree: Pa
         _symlink(skill, worktree / ".claude" / "skills" / skill.name, report)
     _exclude_skills(worktree, report)
     agentsmd = layout.private_path(proj.agentsmd)
-    private_md = layout.private_root / "agents.md"
-    imports = [layout.general_md, agentsmd] + ([private_md] if private_md.is_file() else [])
+    imports = instruction_files(layout, manifest, project)
     text = "".join(f"@{p}\n" for p in imports)
     claude_md = worktree / "CLAUDE.md"
     if claude_md.exists() and not claude_md.is_symlink() and claude_md.read_text() != text:

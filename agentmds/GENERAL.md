@@ -1,6 +1,6 @@
 # Coding harness — rules for every project
 
-This file is the copy of the coding harness that AgentHub runs. `link_worktree` imports it into every run worktree's `CLAUDE.md`, next to the project's `AGENTS.md` and `<private root>/agents.md`, so every step and AI user session knows the harness exists. Nothing is written under the user's home Claude folder. The design is in `docs/WORKFLOW_SPEC.md`.
+This file is the copy of the coding harness that AgentHub runs. Every step and chat of a run gets it in its system prompt, followed by the project's `AGENTS.md` and `<private root>/agents.md`, so every step knows the harness's rules; `link_worktree` also names the three files as imports in the run worktree's `CLAUDE.md`. Nothing is written under the user's home Claude folder. The design is in `docs/WORKFLOW_SPEC.md`.
 
 The copy works from three roots, each set by a variable (both others default to the code root):
 
