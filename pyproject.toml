@@ -14,6 +14,7 @@ dependencies = [
 [project.scripts]
 agenthub = "agenthub.cli:main"
 agenthub-harness = "harness.cli:main"
+claude-bridge = "agenthub.claude_bridge:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]

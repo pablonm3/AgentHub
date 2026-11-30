@@ -19,6 +19,7 @@ the run's gates reach Pablo as comments.
 | path | what it is |
 |---|---|
 | `agenthub/` | the web server (FastAPI + SQLite): tickets, comments, tasks, AI turns, Activity, harness runs, reports |
+| `agenthub/ui_bridge.py`, `agenthub/claude_bridge.py` | the two ways into the harness copy: `ui_bridge` starts and watches the runs of the web app's tasks; `claude_bridge` is the `claude-bridge` command for a Claude Code session on your own computer (see Claude bridge), with `signoz_stack.py` to start its telemetry stack |
 | `agenthub/prompts/` | the AI users' rules, their starting role prompts, the first-message templates, and the texts that open the knowledge-base and other-AI-users sections of their instructions |
 | `agenthub/tests/` | pytest suite with a fake `claude` and a fake `gh`; `serve_fake.py` starts the app in fake mode |
 | `web/` | the UI (React, Vite, TypeScript), built to `web/dist` and served by the server |
@@ -26,7 +27,7 @@ the run's gates reach Pablo as comments.
 | `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
-| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`). Its `README.md` describes it. Nothing of it is tracked here |
+| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions and settings (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here |
 | `prototype/Main.dc.html` | the interface prototype the UI follows (a claude.ai Design artboard; it does not render on its own) |
 | `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees) |
 
@@ -54,6 +55,27 @@ on the user after the next start, and a message continues it. The server listens
 
 Tasks use the Claude login stored on this machine; the Settings page shows whether it is valid. A
 task session ignores the settings and skills in `~/.claude`, and AgentHub never writes there.
+
+## Claude bridge
+
+The harness copy can also be driven without the web app, from a Claude Code session opened in this
+folder on your own computer. `claude-bridge` passes every `agenthub-harness` command on with the
+three roots set. Around `run` and `resume` it also starts the SigNoz stack named in
+`private/claude_bridge/config.yaml` (and stops it when no run of the bridge is left), makes the run
+pause on every question, releases a gate once its decision file says `answered: true`, and commits
+and pushes the private folder when the run's process exits.
+
+```bash
+uv run claude-bridge setup                      # once per machine: writes the git-ignored CLAUDE.md
+uv run claude-bridge run feature-v1 <feature>   # its ticket: data/orchestrator/tickets/<feature>.md
+uv run claude-bridge status [<run-id>]
+uv run claude-bridge resume <run-id>            # after the answer is recorded in the decision file
+uv run claude-bridge obs up | down | open       # the SigNoz stack by hand; `up` keeps it up after a run
+```
+
+`setup` makes Claude Code load `private/claude_bridge/CLAUDE_BRIDGE.md`, the rules of that session.
+No session of the web app reads them: its tasks and harness steps exclude the root `CLAUDE.md`. The
+command refuses inside an AgentHub task or a harness step, and the web app does not use it.
 
 ## Tests
 
@@ -92,8 +114,9 @@ that commit; delete them on GitHub by hand.
 
 When the shared SigNoz collector answers (ports from `private/.env`), every AI turn and every harness
 step sends telemetry with `app=agenthub`, `task_id` and `ai_user`; filter on `app = agenthub` to see
-AgentHub alone. AgentHub never starts, stops or configures the instance, and tasks run the same when
-it is down.
+AgentHub alone. The web app never starts, stops or configures the instance, and tasks run the same when
+it is down. Only the Claude bridge starts and stops a stack, for the runs it drives; those runs carry
+no `task_id` or `ai_user`.
 
 ## Deployment
 
