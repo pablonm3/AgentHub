@@ -118,3 +118,17 @@ clone in `~/AgentHub` on `main`, run by pm2 from `~/agenthub-deploy/ecosystem.co
 `deploy/setup_deploy.sh <user@host>`. It creates the deploy key, installs the script on the server
 and stores the three repository secrets. Run it again after changing `deploy/deploy_app.sh`: a
 deploy never replaces the script it runs.
+
+The harness's UI test step (13b) drives the app in a headless browser through the Playwright MCP
+server. `deploy/setup_browser.sh`, run on the server from the checkout as the user that runs the
+app, sets that browser up under the user's home, without sudo: the `chromium-headless-shell` build
+the pinned `@playwright/mcp` version expects (`~/.cache/ms-playwright/`), the system libraries it
+misses, fetched with `apt-get download` only when `ldd` reports some
+(`~/.local/share/chromium-deps/`), a wrapper that starts the browser with them
+(`~/.local/bin/chromium-headless-shell`) and a colour emoji font (`~/.local/share/fonts/`). It
+ends by starting the browser and saving a screenshot, and prints two variables,
+`PLAYWRIGHT_MCP_BROWSER` and `PLAYWRIGHT_MCP_EXECUTABLE_PATH`: set them in the environment of the
+app process (the script changes no process manager config) and restart the app. It is safe to run
+again and leaves alone what is in place; run it again after the pinned `@playwright/mcp` version
+changes. Fetching libraries needs Ubuntu 24.04 or later (or Debian 13) on x86_64; elsewhere the
+script stops and names what is missing.
