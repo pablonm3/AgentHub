@@ -8,7 +8,7 @@ from .child_tasks import ChildTasks
 from .config import Config
 from .db import Database
 from .events import Events
-from .harness_bridge import HarnessBridge
+from .ui_bridge import UIBridge
 from .knowledge import Knowledge
 from .private_sync import PrivateSync
 from .projects import Projects
@@ -36,14 +36,14 @@ class Hub:
         self.tasks = Tasks(self)
         self.tickets = Tickets(self)
         self.children = ChildTasks(self)
-        self.bridge = HarnessBridge(self)
+        self.ui_bridge = UIBridge(self)
 
     def start(self) -> None:
         """Restart recovery (AC18): runs first, so a task whose run still works stays running."""
         self.private.prepare()
-        live = self.bridge.recover()
+        live = self.ui_bridge.recover()
         self.tasks.recover(live)
 
     def shutdown(self) -> None:
         self.tasks.shutdown()
-        self.bridge.shutdown()
+        self.ui_bridge.shutdown()

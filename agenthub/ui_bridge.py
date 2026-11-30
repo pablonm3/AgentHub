@@ -43,7 +43,7 @@ class BridgeRefused(HubError):
     pass
 
 
-class HarnessBridge:
+class UIBridge:
     poll_s = 2.0
 
     def __init__(self, hub: "Hub"):

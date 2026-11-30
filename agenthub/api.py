@@ -280,7 +280,7 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
     @app.post("/internal/harness/start")
     def internal_harness_start(request: Request, body: dict = Body(...)):
         task = session_task(request)
-        run_id = hub.bridge.start(
+        run_id = hub.ui_bridge.start(
             task, str(body.get("feature") or ""), str(body.get("ticket_text") or ""),
             project=body.get("project") or None, workflow=body.get("workflow") or "feature-v1",
         )
@@ -288,12 +288,12 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
 
     @app.get("/internal/harness/status")
     def internal_harness_status(request: Request):
-        return {"runs": hub.bridge.status(session_task(request))}
+        return {"runs": hub.ui_bridge.status(session_task(request))}
 
     @app.post("/internal/harness/resume")
     def internal_harness_resume(request: Request, body: dict = Body(...)):
         task = session_task(request)
-        return {"run_id": hub.bridge.resume(task, str(body.get("run_id") or ""))}
+        return {"run_id": hub.ui_bridge.resume(task, str(body.get("run_id") or ""))}
 
     # ------------------------------------------------------------ reports and run files
     @app.get("/reports/{task_id}/{path:path}")

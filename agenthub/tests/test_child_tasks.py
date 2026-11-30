@@ -340,7 +340,7 @@ def test_a_turn_during_the_childs_live_run_is_a_progress_note(app, env):
             " VALUES ('stub_1', ?, 'feature-v1', 'stub', 'demo', 'running', ?, '2026-01-01T00:00:00Z')",
             (child["id"], proc.pid),
         )
-        app.hub.bridge._procs["stub_1"] = proc
+        app.hub.ui_bridge._procs["stub_1"] = proc
         wait_for(lambda: not app.hub.tasks.is_working(child["id"]) and _replies(app.task(child["id"])), 20, "the child's turn")
         assert _lines(app.task(parent["id"])) == []
         assert app.task(child["id"])["status"] == "running"
