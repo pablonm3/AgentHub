@@ -158,6 +158,21 @@ def test_a_service_that_cannot_start_is_reported_with_its_output(tmp_path):
     assert services.release() == []
 
 
+def test_a_start_that_loses_the_port_to_a_service_opened_by_hand_is_no_failure(tmp_path):
+    # Constraint: when something outside the harness brings the service up between a run's failed check and its
+    #             own start, the start fails (the port is taken) although the service answers: the run goes on
+    #             and does not treat the service as its own.
+    # Input: the service is down at the check; the start command exits 1 after the service came up by other hands
+    # Expected output: ensure raises nothing and starts nothing; no record; the release leaves the service up
+    folder, marker = tmp_path / "services", tmp_path / "up"
+    service = Service(name="db", start=f"touch {marker}; echo 'bind: Address already in use'; exit 1", check=f"test -f {marker}")
+    services = Services(folder, [service], holder="feat_1")
+    assert services.ensure() == []
+    assert not (folder / "db.json").exists()
+    assert services.release() == []
+    assert marker.exists()
+
+
 def test_a_service_that_never_answers_is_stopped_and_reported(tmp_path):
     # Constraint: a start command that keeps running without the service ever answering does not hold the run.
     # Input: a start command that only sleeps, a check that never passes, a ready timeout of 1 s

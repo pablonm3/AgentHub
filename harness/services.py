@@ -160,6 +160,10 @@ class Services:
         if problem or not started:
             self._stop_started(service.name)
             self._record_path(service.name).unlink(missing_ok=True)
+            if _answers(service)[0]:
+                # something outside the harness brought it up in the same moment (the human, by hand)
+                # and this start lost the port to it: the service answers, and it is not ours to stop
+                return None
             said = log.read_text(errors="replace")[offset:].strip()[-TAIL_CHARS:]
             raise ServiceDown(service, "\n".join(x for x in (problem or "its process ended", said) if x))
         self._write(
