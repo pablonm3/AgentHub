@@ -31,6 +31,16 @@ def dump_yaml(data: dict, path: Path) -> None:
 
 
 @dataclass
+class Service:
+    """Something a project's steps need running on this machine (spec 6.4), such as a tunnel."""
+
+    name: str
+    start: str  # the command that runs it; it stays in the foreground for as long as the service is up
+    check: str  # exit code 0 when the service answers
+    ready_timeout: float = 30.0  # seconds `check` may take to pass after `start`
+
+
+@dataclass
 class Project:
     name: str
     repo: str
@@ -39,12 +49,14 @@ class Project:
     skills: str
     setup: list[str] = field(default_factory=list)
     defaults: dict[str, Any] = field(default_factory=dict)  # tunables every run of this project starts with
+    services: list[str] = field(default_factory=list)  # names of the manifest's `services` its steps need
 
 
 @dataclass
 class Manifest:
     observability: str = "external"  # external | off
     projects: dict[str, Project] = field(default_factory=dict)
+    services: dict[str, Service] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
 
     def project(self, name: str) -> Project:
@@ -52,6 +64,9 @@ class Manifest:
             known = ", ".join(sorted(self.projects)) or "(none)"
             raise ConfigError(f"harness: unknown project '{name}'. Known: {known}")
         return self.projects[name]
+
+    def services_of(self, project: Project) -> list[Service]:
+        return [self.services[name] for name in project.services]
 
 
 def load_manifest(layout: Layout) -> Manifest:
@@ -63,12 +78,25 @@ def load_manifest(layout: Layout) -> Manifest:
         obs = "external"
     if obs not in ("external", "off"):
         raise ConfigError(f"harness: observability must be external|off, got {obs}")
+    services = {}
+    for name, s in (raw.get("services") or {}).items():
+        s = s or {}
+        if not isinstance(s, dict) or not s.get("start") or not s.get("check"):
+            raise ConfigError(f"harness: services.{name} needs a `start` and a `check` command")
+        services[name] = Service(
+            name=name, start=str(s["start"]), check=str(s["check"]), ready_timeout=float(s.get("ready_timeout", 30))
+        )
     projects = {}
     for name, p in (raw.get("projects") or {}).items():
         p = p or {}
         project_defaults = p.get("defaults") or {}
         if not isinstance(project_defaults, dict):
             raise ConfigError(f"harness: projects.{name}.defaults must hold a mapping")
+        project_services = [str(x) for x in (p.get("services") or [])]
+        unknown = [x for x in project_services if x not in services]
+        if unknown:
+            known = ", ".join(sorted(services)) or "(none)"
+            raise ConfigError(f"harness: projects.{name}.services names {', '.join(unknown)}, not in `services`. Known: {known}")
         projects[name] = Project(
             name=name,
             repo=p.get("repo", ""),
@@ -77,8 +105,9 @@ def load_manifest(layout: Layout) -> Manifest:
             skills=p.get("skills", f"skills/projects/{name}"),
             setup=list(p.get("setup") or []),
             defaults=dict(project_defaults),
+            services=project_services,
         )
-    return Manifest(observability=obs, projects=projects, raw=raw)
+    return Manifest(observability=obs, projects=projects, services=services, raw=raw)
 
 
 @dataclass

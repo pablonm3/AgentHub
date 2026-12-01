@@ -18,7 +18,7 @@ Nothing there: continue silently.
 
 ## Phase 1 — draft from the repo
 
-Read README, Makefile or task-runner files, package manifests and lockfiles, Docker and compose files, CI workflows, launch configs, test directories, any `AGENTS.md`/`CLAUDE.md` in the repo. Draft each AGENTS.md section and the `setup` list (dependency install, secrets fetch — whatever a fresh worktree needs, safe to repeat, writing only inside the worktree). Mark everything inferred rather than read with `(inferred)`.
+Read README, Makefile or task-runner files, package manifests and lockfiles, Docker and compose files, CI workflows, launch configs, test directories, any `AGENTS.md`/`CLAUDE.md` in the repo. Draft each AGENTS.md section and the `setup` list (dependency install, secrets fetch — whatever a fresh worktree needs, safe to repeat, writing only inside the worktree). Something that must keep running while the steps work (a tunnel to a dev database) is not a setup command: draft it as a service, with the command that runs it in the foreground and the command that tells whether it answers (`docs/WORKFLOW_SPEC.md` 6.4). Mark everything inferred rather than read with `(inferred)`.
 
 ## Phase 2 — ask only what the repo cannot tell
 
@@ -26,14 +26,15 @@ Secrets and where they come from, dev servers and databases and the access rule 
 
 ## Phase 3 — verify
 
-Create a scratch worktree from the base clone (`git worktree add <tmp> origin/<default_base>`), run the `setup` list in it, then the documented commands for running tests and starting the app (stop it afterwards). Fix the draft until they work or the human says to stop. Remove the scratch worktree.
+Create a scratch worktree from the base clone (`git worktree add <tmp> origin/<default_base>`), start the drafted services and run the `setup` list in it, then the documented commands for running tests and starting the app (stop it afterwards). Fix the draft until they work or the human says to stop. Remove the scratch worktree.
 
 ## Phase 4 — write
 
 Show both as diffs and write on approval:
 
 - the AGENTS.md in the file's concise style, every placeholder gone, with a short onboarding note at the end (date, what was verified, what the human chose not to set up);
-- the `setup` list into `harness.yaml` under `projects.<project>.setup`.
+- the `setup` list into `harness.yaml` under `projects.<project>.setup`;
+- a service the project needs under `services` of `harness.yaml`, reusing an entry another project already has for the same thing, and its name in `projects.<project>.services`.
 
 The `setup` list is the machine-readable version of what the AGENTS.md says under secrets/config and how to run; they must agree.
 

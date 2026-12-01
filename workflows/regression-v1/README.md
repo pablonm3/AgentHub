@@ -4,7 +4,7 @@ Regression only: compares a branch against the commit it forked from on the eval
 
 - `workflow.yaml`: 6 steps in 3 groups. 1 ticket, 2 start (worktree at the base branch, project setup), 15b `regression-testing-report`, 15c `langsmith-cleanup`, 16 `regression-final-report`, 18 run log. The ids match the same skills and actions in `feature-v1`.
 - `defaults.yaml`: `regression_repetitions` (3) and `regression_workers` (4 per side) when the ticket gives none; opus for every AI step, overridable per step under `model.steps`; 15b timeout 300 min.
-- `prompts/`: 15b takes refs and selection from the ticket; 15c is the `feature-v1` prompt with the owner note adjusted; 16 is new; `02-setup-chat.md` and `continue-step.md` (the message sent to a step's own session when it stopped unfinished, spec 5.8) are copied unchanged from `feature-v1`.
+- `prompts/`: 15b takes refs and selection from the ticket; 15c is the `feature-v1` prompt with the owner note adjusted; 16 is new; `02-setup-chat.md`, `service-chat.md` and `continue-step.md` (the message sent to a step's own session when it stopped unfinished, spec 5.8) are copied unchanged from `feature-v1`.
 - `templates/`: `regression_report.md` (selection section, workers, one runs-table row per eval command), `final_report.md` (new), `langsmith_cleanup.md` (copied unchanged).
 
 Ticket shape (`tickets/<feature>.md`; the feature name differs from any feature ticket, e.g. `reg-<branch>`):

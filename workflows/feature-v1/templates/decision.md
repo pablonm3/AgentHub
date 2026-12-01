@@ -1,6 +1,6 @@
 ---
 run_id: <feature>_<n>
-step: "14"                    # the step that raised it (14 triage, 4 build-context, 7/19 gates, 2 setup)
+step: "14"                    # the step that raised it (14 triage, 4 build-context, 7/19 gates, 2 setup, any step a service was down before)
 skill: triage
 version: <k>
 decision: done                # done | new_plan | spec_issue   (triage only)

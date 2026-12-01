@@ -121,7 +121,7 @@ def test_a_workflow_names_only_prompts_skills_and_templates_that_exist(name):
     # Input: one directory of the repo's workflows/ (each of them in turn)
     # Expected output: no prompt file, skill folder or template is missing, and no step is outside the groups
     wf = load_workflow(Layout(REPO), name)
-    prompts = [wf.raw.get(k) for k in ("setup_chat_prompt", "continue_prompt")]
+    prompts = [wf.raw.get(k) for k in ("setup_chat_prompt", "service_chat_prompt", "continue_prompt")]
     prompts += [p for s in wf.steps for p in (s.prompt, s.incremental_prompt, s.chat_prompt)]
     prompts = [p for p in prompts if p]
     assert [p for p in prompts if not (wf.dir / p).is_file()] == []

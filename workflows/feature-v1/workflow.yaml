@@ -19,6 +19,8 @@ groups:
 # re-entry after a question chat (5.7 table): which artifact got a new version → step
 chat_reentry: { spec: "6", plan: "9", ticket: "4" }
 setup_chat_prompt: prompts/02-setup-chat.md
+# the question when a service of the project (harness.yaml `services`) stays down before a step: 6.4
+service_chat_prompt: prompts/service-chat.md
 # sent to a step's own session when it stopped unfinished (usage limit, missing output, failure): 5.8
 continue_prompt: prompts/continue-step.md
 

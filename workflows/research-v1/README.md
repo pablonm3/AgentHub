@@ -4,7 +4,7 @@ Research on a topic: gathers context from the web, tries to answer the ticket's 
 
 - `workflow.yaml`: 6 steps in 3 groups. 1 ticket, 2 start (worktree at the base branch, project setup; the worktree is only a working folder), 20 `research-context` (fable), 21 `research-answers` (opus), 22 `research-report` (fable), 18 run log. Ids 1, 2 and 18 match `feature-v1`; 20 to 22 are new skills, so they get ids no other workflow uses.
 - `defaults.yaml`: `proposed_questions_max` (3, questions step 20 may add to the ticket's own) and `simulation_timeout_min` (20, minutes per notebook cell or program run in step 21); the three models; effort high, xhigh, high; timeout 240 min for step 21 and 90 for the others.
-- `prompts/`: 20, 21 and 22 are new; `02-setup-chat.md` and `continue-step.md` (the message sent to a step's own session when it stopped unfinished, spec 5.8) are copied unchanged from `feature-v1`.
+- `prompts/`: 20, 21 and 22 are new; `02-setup-chat.md`, `service-chat.md` and `continue-step.md` (the message sent to a step's own session when it stopped unfinished, spec 5.8) are copied unchanged from `feature-v1`.
 - `templates/`: `research_context.md` (questions with ids, findings with URLs), `answers.md` (one entry per question, the files behind them), `final_report.md` (per question: answer, verdict, files, sources).
 
 Ticket shape (`tickets/<feature>.md`; from a task AgentHub writes the frontmatter itself):

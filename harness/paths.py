@@ -59,6 +59,7 @@ class Layout:
         self.workflow_logs = self.data_root / "workflow_logs"
         self.worktrees = self.data_root / "worktrees"
         self.archived = self.data_root / "archived"
+        self.services = self.data_root / "services"
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs / run_id
