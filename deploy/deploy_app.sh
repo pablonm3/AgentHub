@@ -172,16 +172,14 @@ if ! git merge --quiet --ff-only "$target" 2> >(tee -a "$LOG" >&2) || [ "$(git r
   exit 1
 fi
 
-# 4. the private folder (a submodule the app itself commits to and pushes): it only has to
-#    contain the commit this version records, so a copy that is ahead is left alone
-recorded=$(git rev-parse "$target:private" 2>/dev/null || true)
-if [ -n "$recorded" ]; then
+# 4. the private folder (a submodule the app itself commits to and pushes) follows the latest
+#    main of its repository, not the commit this version records. It is fast-forwarded; a copy
+#    that cannot be (commits or edits the app has not pushed yet) is left for the app's next push
+if git rev-parse --verify --quiet "$target:private" >/dev/null; then
   if [ ! -e private/.git ]; then
-    git submodule update --quiet --init private 2> >(tee -a "$LOG" >&2) || go_back "the private folder could not be fetched"
-  elif ! git -C private merge-base --is-ancestor "$recorded" HEAD 2>/dev/null; then
-    git -C private pull --quiet --ff-only origin "$PRIVATE_BRANCH" 2> >(tee -a "$LOG" >&2) || true
-    git -C private merge-base --is-ancestor "$recorded" HEAD 2>/dev/null ||
-      go_back "the private folder does not contain ${recorded:0:7}, the commit ${target:0:7} records, and could not be fast-forwarded to it"
+    git submodule update --quiet --init --remote private 2> >(tee -a "$LOG" >&2) || go_back "the private folder could not be fetched"
+  elif ! git -C private pull --quiet --ff-only origin "$PRIVATE_BRANCH" 2> >(tee -a "$LOG" >&2); then
+    log "the private folder could not be fast-forwarded to the latest $PRIVATE_BRANCH of its repository; left on $(git -C private rev-parse --short HEAD 2>/dev/null || echo unknown)"
   fi
 fi
 

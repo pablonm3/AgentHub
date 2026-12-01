@@ -27,7 +27,7 @@ the run's gates reach Pablo as comments.
 | `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
-| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here |
+| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here, and it follows the latest `main` of that repository, not a recorded commit |
 | `prototype/Main.dc.html` | the interface prototype the UI follows (a claude.ai Design artboard; it does not render on its own) |
 | `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees), `signoz/` (the databases of the Claude bridge's SigNoz stack) |
 
@@ -39,7 +39,8 @@ repository; without it the form asks for the URL of an existing repository and s
 needed only for the telemetry stack of the Claude bridge.
 
 ```bash
-git clone --recurse-submodules <this repo's URL>   # or, in a clone: git submodule update --init
+# --remote-submodules checks private/ out at the latest main of its repository
+git clone --recurse-submodules --remote-submodules <this repo's URL>   # or, in a clone: git submodule update --init --remote
 uv sync
 npm --prefix web ci
 npm --prefix web run build
@@ -141,8 +142,9 @@ and serves the new page, and goes back to the commit and the UI that were runnin
 
 - A restart interrupts the tasks that are running: each is shown as waiting on the user, and a
   message continues it. A push that changes only the UI does not restart the app.
-- The private folder is left as it is when it already contains the commit `main` records, and is
-  fast-forwarded to it otherwise.
+- The private folder is fast-forwarded to the latest `main` of its repository. A copy that cannot be
+  fast-forwarded (it holds commits or edits the app has not pushed yet) is left as it is, with a
+  line in the log: the app brings it up to date at its next push.
 - Commits or edits made in the server's checkout stop the deploy; they are never overwritten.
 - To go back to an older version, revert the commit on `main`: the push deploys the revert.
 
