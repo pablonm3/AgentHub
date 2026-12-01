@@ -77,9 +77,11 @@ uv run claude-bridge obs up | down | open       # the SigNoz stack by hand; `up`
 The stack is a Docker Compose folder: `signoz_stack` in `private/claude_bridge/config.yaml` names
 it, and a relative path there starts at that file's folder (`private/claude_bridge/signoz/`). The
 bridge passes `private/.env` to it as its env file (ports, image tags, secrets) and makes it keep
-its databases in `data/signoz/`, so a new clone needs only Docker to run with telemetry; that
-folder's `README.md` has the first start on a computer. A stack that does not start does not stop a
-run: the bridge says why and the run goes on without telemetry.
+its databases in `data/signoz/`, so a new clone needs only Docker to start it; that folder's
+`README.md` has the first start on a computer. After a start the bridge asks the collector whether
+it takes telemetry: on an empty database it does so only once the schema is created and the first
+SigNoz user exists, and the bridge says when that user is missing. A stack that does not start, or
+takes no telemetry, does not stop a run: the bridge says why and the run goes on without telemetry.
 
 `setup` makes Claude Code load `private/claude_bridge/CLAUDE_BRIDGE.md`, the rules of that session.
 No session of the web app reads them: its tasks and harness steps exclude the root `CLAUDE.md`. The

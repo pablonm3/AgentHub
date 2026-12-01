@@ -1,9 +1,12 @@
 """The Claude bridge: `claude-bridge` around the harness copy's commands (fake harness process, fake
 SigNoz stack, a fake `docker`; the private folder is the temp clone with its temp remote)."""
 
+import http.server
 import os
+import socketserver
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +26,7 @@ def _git(cwd, *args):
 class FakeStack:
     def __init__(self, log, up=False, problem=None):
         self.log, self.up, self.problem = log, up, problem
+        self.takes_no_telemetry = None  # why, as `telemetry_problem` gives it
         self.obs = SimpleNamespace(ui_url=lambda: "http://localhost:1", status_text=lambda: "fake stack status")
 
     def is_up(self):
@@ -32,6 +36,9 @@ class FakeStack:
         self.log.append("stack up")
         self.up = self.problem is None
         return self.problem
+
+    def telemetry_problem(self):
+        return self.takes_no_telemetry
 
     def down(self):
         self.log.append("stack down")
@@ -143,6 +150,15 @@ def test_a_signoz_that_does_not_start_does_not_stop_the_run(bridge, capsys):
     assert bridge("run", "feature-v1", "feat-a") == 0
     assert bridge.log == ["stack up", "harness"]  # nothing is up, so nothing is stopped
     assert "Docker is not running" in capsys.readouterr().err
+
+
+def test_a_signoz_that_is_up_but_takes_no_telemetry_is_said_and_does_not_stop_anything(bridge, capsys):
+    bridge.bridge.stack.takes_no_telemetry = "SigNoz takes no telemetry before its first user exists"
+    assert bridge("run", "feature-v1", "feat-a") == 0
+    assert bridge.log == ["stack up", "harness", "stack down"]
+    assert "telemetry is off: SigNoz takes no telemetry before its first user exists. The run goes on" in capsys.readouterr().err
+    assert bridge("obs", "open") == 0  # the stack is up: the UI is shown, where the user is created
+    assert "SigNoz takes no telemetry before its first user exists" in capsys.readouterr().err
 
 
 def test_without_a_configured_stack_a_run_just_runs(tmp_path, env):
@@ -270,9 +286,10 @@ def stack(tmp_path):
     stack_dir.mkdir()
     (stack_dir / "docker-compose.yml").write_text("services: {}\n")
     answers = lambda: (tmp_path / "up").exists()
-    obs = SimpleNamespace(collector_up=answers, ui_up=answers, collector_port=4317)
+    obs = SimpleNamespace(collector_up=answers, ui_up=answers, collector_port=4317, env={}, ui_url=lambda: "http://localhost:1")
     stack = SignozStack(stack_dir, obs, docker=str(docker))
-    stack.port_wait_s, stack.poll_s = 0.2, 0.01
+    stack.collector_ready, stack.needs_first_user = answers, lambda: False
+    stack.port_wait_s, stack.ready_wait_s, stack.poll_s = 0.2, 0.2, 0.01
     stack.docker_calls = lambda: (tmp_path / "docker.log").read_text().splitlines() if (tmp_path / "docker.log").exists() else []
     return stack
 
@@ -314,6 +331,50 @@ def test_why_the_stack_did_not_start(stack, tmp_path, monkeypatch):
 def test_a_collector_that_never_answers_is_reported(stack):
     stack.obs.collector_up = lambda: False
     assert stack.ensure_up() == "the collector on port 4317 did not answer within 0.2s"
+
+
+def test_a_stack_that_is_up_is_asked_whether_its_collector_takes_telemetry(stack, capsys):
+    assert stack.ensure_up() is None and stack.telemetry_problem() is None
+    assert "waiting" not in capsys.readouterr().out
+    polls = iter([False, False, True, True])  # the schema migrations of an empty database end
+    stack.collector_ready = lambda: next(polls)
+    assert stack.telemetry_problem() is None
+    assert "waiting for the collector to take telemetry" in capsys.readouterr().out
+    stack.collector_ready = lambda: False
+    assert stack.telemetry_problem() == "the collector took no telemetry within 0.2s"
+    stack.needs_first_user = lambda: True  # known at once: nothing to wait for
+    stack.ready_wait_s = 60
+    assert stack.telemetry_problem() == "SigNoz takes no telemetry before its first user exists: create the admin user at http://localhost:1"
+
+
+def test_what_the_stack_asks_the_collector_and_signoz(tmp_path):
+    class ClosesAtOnce(socketserver.BaseRequestHandler):  # Docker's port forward before the collector listens
+        def handle(self):
+            pass
+
+    class Answers(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/api/v1/version":
+                return self.send_error(404)  # the collector's answer to a GET on its OTLP port
+            body = b'{"version": "v0.129.0", "setupCompleted": %s}' % self.server.setup_completed
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    obs = SimpleNamespace(env={}, ui_url=lambda: f"http://127.0.0.1:{obs.env['OTLP_HTTP_PORT']}")
+    stack = SignozStack(tmp_path, obs)
+    for handler, ready, setup_completed, first_user in ((ClosesAtOnce, False, b"", False), (Answers, True, b"false", True), (Answers, True, b"true", False)):
+        with socketserver.TCPServer(("127.0.0.1", 0), handler) as server:
+            server.setup_completed = setup_completed
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            obs.env["OTLP_HTTP_PORT"] = str(server.server_address[1])
+            assert stack.collector_ready() is ready and stack.needs_first_user() is first_user
+            server.shutdown()
+    assert not stack.collector_ready() and not stack.needs_first_user()  # nothing listens on that port any more
 
 
 def test_a_missing_docker_is_reported(stack):

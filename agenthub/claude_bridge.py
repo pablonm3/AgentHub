@@ -226,6 +226,10 @@ class ClaudeBridge:
         problem = self.stack.ensure_up()
         if problem:
             _say(f"telemetry is off: SigNoz did not start ({problem}). The run goes on without it")
+            return
+        problem = self.stack.telemetry_problem()
+        if problem:
+            _say(f"telemetry is off: {problem}. The run goes on without it")
 
     def _stop_stack_when_idle(self) -> None:
         if self.stack is None or not self.settings.stop_signoz_when_idle or (self.live_runs / KEPT_UP).exists():
@@ -269,6 +273,10 @@ class ClaudeBridge:
                 subprocess.run(["open", url], check=False)
         else:
             print(self.stack.obs.status_text())
+        if action != "down":
+            problem = self.stack.telemetry_problem()  # the stack is up all the same: `open` shows where to sign up
+            if problem:
+                _say(problem)
         return 0
 
     # ================================================================ set-up

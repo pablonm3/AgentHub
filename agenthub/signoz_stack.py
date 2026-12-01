@@ -11,22 +11,28 @@ its data folder, and takes its ports, image tags and secrets from the env file t
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
 import platform
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from harness.observability import Observability
 
 # the bind-mounted data folders of the stack; compose would create them owned by root
 DATA_FOLDERS = ("clickhouse", "zookeeper", "sqlite")
+OTLP_HTTP_PORT_DEFAULT = 4318
 
 
 class SignozStack:
     docker_start_wait_s = 60
     port_wait_s = 90
+    ready_wait_s = 600  # on an empty database the collector waits minutes for the schema to be created
     poll_s = 3.0
 
     def __init__(
@@ -66,6 +72,42 @@ class SignozStack:
             return f"the collector on port {self.obs.collector_port} did not answer within {self.port_wait_s}s"
         self._wait(self.obs.ui_up)  # the UI answers after the collector; telemetry does not need it
         return None
+
+    def telemetry_problem(self) -> str | None:
+        """Why the collector of a stack that is up takes no telemetry; None once it does.
+
+        Open ports are not enough: Docker opens the published ports with the container. The
+        collector listens only after the schema migrations, which take minutes on an empty
+        database, and after SigNoz accepted it, which SigNoz does only once its first user exists.
+        """
+        if self.collector_ready():
+            return None
+        print("signoz: waiting for the collector to take telemetry …", flush=True)
+        self._wait(lambda: self.collector_ready() or self.needs_first_user(), self.ready_wait_s)
+        if self.collector_ready():
+            return None
+        if self.needs_first_user():
+            return f"SigNoz takes no telemetry before its first user exists: create the admin user at {self.obs.ui_url()}"
+        return f"the collector took no telemetry within {self.ready_wait_s}s"
+
+    def collector_ready(self) -> bool:
+        """The collector answers HTTP on its OTLP port, whatever the status."""
+        port = int(self.obs.env.get("OTLP_HTTP_PORT", OTLP_HTTP_PORT_DEFAULT))
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2).close()
+        except urllib.error.HTTPError:
+            return True
+        except (OSError, http.client.HTTPException):
+            return False
+        return True
+
+    def needs_first_user(self) -> bool:
+        """SigNoz answers and says that nobody has signed up yet."""
+        try:
+            with urllib.request.urlopen(f"{self.obs.ui_url()}/api/v1/version", timeout=2) as answer:
+                return json.load(answer).get("setupCompleted") is False
+        except (OSError, http.client.HTTPException, ValueError, AttributeError):
+            return False
 
     def down(self) -> str | None:
         """Stop the containers; their data stays in the data folder. None when done, else why not."""
