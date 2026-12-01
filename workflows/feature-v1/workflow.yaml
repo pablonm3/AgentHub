@@ -154,13 +154,15 @@ steps:
     writes:
       testing_feedback_ui: "runs/${run_id}/testing_feedback_ui_${feature}_${n}${v}.md"
     # headless browser in a fresh in-memory profile, so the step needs neither the human's Chrome
-    # nor the Claude in Chrome extension; page snapshots go to the run log, screenshots to the
-    # evidence folder the prompt names (pass an absolute path: a relative one lands in the worktree)
+    # nor the Claude in Chrome extension. The server writes only inside its --output-dir and the
+    # worktree, so --output-dir is the evidence folder the prompt names: the screenshots go there
+    # (by absolute path: a relative one lands in the worktree), and so do the page snapshots and
+    # console logs the server saves by itself
     mcp_servers:
       playwright:
         command: npx
         args: ["-y", "@playwright/mcp@0.0.86", "--headless", "--isolated",
-               "--output-dir", "${run_dir}/log/playwright_13b_iter${iteration}"]
+               "--output-dir", "${run_dir}/ui_${feature}_${n}_iter${iteration}"]
 
   - id: "14"
     skill: triage
