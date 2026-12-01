@@ -33,6 +33,7 @@ The copy works from three roots, each set by a variable (both others default to 
 - A gate or question pauses the run with a decision file. AgentHub shows it to the human; the human's reply reaches an AI user as a ticket comment, and that AI user records the answer in the decision file (`## Answer`, `answered: true`, approved edits as new versions) and runs `agenthub harness resume <run-id>`.
 - Skills and chats never push and never merge into the base branch. The orchestrator pushes the feature branch to `origin` before GATE 2 (step 18b; `--set push=never` skips it); the human opens the PR.
 - Skills are non-interactive when the invocation gives every input, and ask only for missing inputs when called by hand.
+- Shell commands must work in zsh as well as in bash: a step's Bash tool runs the machine's login shell, which is zsh on macOS. zsh passes an unquoted variable as one word, so never hold several file names or several `NAME=value` settings in one string variable: `rsync $files …` and `env $settings …` then get a single argument. Write them out in the command, hold them in an array expanded as `"${files[@]}"`, or put the commands in a script file and run it with `bash`.
 - Every skill that runs the project (app, UIs, evals) ends its output with a `## Run cost` section using numbers the project already exposes.
 
 ## Working on the harness itself
