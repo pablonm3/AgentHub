@@ -8,7 +8,7 @@ The copy works from three roots, each set by a variable (both others default to 
 |---|---|---|
 | code root (the AgentHub repo) | `HARNESS_ROOT` | `harness/`, `workflows/`, `skills/general/`, `agentmds/GENERAL.md`, `docs/`, `observability/otel.env` |
 | private root (`private/`) | `HARNESS_PRIVATE_ROOT` | `harness.yaml`, `agentmds/<project>/AGENTS.md`, `skills/projects/<project>/`, `agents.md`, `.env` |
-| data root (`data/orchestrator/`) | `HARNESS_DATA_ROOT` | `tickets/`, `runs/`, `workflow_logs/`, `worktrees/`, `archived/` |
+| data root (`data/orchestrator/`) | `HARNESS_DATA_ROOT` | `tickets/`, `runs/`, `workflow_logs/`, `worktrees/`, `archived/`, `services/` |
 
 ## The harness CLI
 
@@ -28,6 +28,7 @@ The copy works from three roots, each set by a variable (both others default to 
 ## Rules inside a run
 
 - A run writes only to its worktree, its run folder `runs/<feature>_<n>/`, and `agentmds/<project>/AGENTS.md` (to add run or test instructions that were missing). `skills/`, `workflows/`, `agentmds/GENERAL.md`, `harness.yaml` and the orchestrator source are read-only; a settings file and a hook enforce it. Propose harness changes in your output file instead; the human applies them with `improve-harness`.
+- The orchestrator starts the services a project lists in `harness.yaml` (a tunnel to a dev database, for example) before every step and stops them when no run needs them. A step never starts or stops one itself. When one stops answering in the middle of a step, report what could not be done because of it; the orchestrator brings it back before the next step.
 - Every generated file carries `_<feature>_<n>` and, for repeated executions, `_v<k>`. Never overwrite an artifact: write the next version.
 - Autonomous steps never edit the spec. Spec, plan and ticket-copy edits happen only on the human's approval, as approved diffs written as new versions.
 - A gate or question pauses the run with a decision file. AgentHub shows it to the human; the human's reply reaches an AI user as a ticket comment, and that AI user records the answer in the decision file (`## Answer`, `answered: true`, approved edits as new versions) and runs `agenthub harness resume <run-id>`.

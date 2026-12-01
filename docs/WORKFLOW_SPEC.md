@@ -94,7 +94,7 @@ Decisions (where this departs from the literal notes):
     WORKFLOW_SPEC.md
     harness_reviews/           <date>_harness_review.md from improve-harness (4.7)
 <private root>/                HARNESS_PRIVATE_ROOT: private/ in AgentHub
-  harness.yaml                 manifest: projects, their AGENTS.md and skills (section 6)
+  harness.yaml                 manifest: projects, their AGENTS.md, skills and services (section 6)
   agents.md                    read by every AI user and every step
   .env                         collector port and SigNoz API key (5.6); never in the public repo
   agentmds/
@@ -118,6 +118,7 @@ Decisions (where this departs from the literal notes):
   workflow_logs/               <feature>_<n>.log  durable index per run (step 18)
   worktrees/                   <project>/.base/ main clone; <project>/<feature>_<n>/ worktrees
   archived/                    <yyyy-mm-dd>_<feature>_<n>/ (section 4.4)
+  services/                    <name>.json, <name>.log  the project services the harness started (6.4)
 ```
 
 The private and the data root default to the code root, so one folder holding everything still works. Workflow `reads` and `writes` patterns (`runs/...`) resolve under the data root.
@@ -306,7 +307,7 @@ A thin Python orchestrator owns the graph, loaded from `workflows/<workflow-name
 
 **What the orchestrator is.** A Python CLI in the AgentHub repo (`agenthub-harness run | resume | status | obs | link | project | verify-auth`), a few hundred lines, no intelligence of its own: it sequences skills, keeps state, routes, and handles housekeeping (run numbers, worktrees, telemetry probe, console graph, run log, the push of the feature branch). `run` and `resume` refuse when `AGENTHUB_TASK_TOKEN` is set, that is inside an AI user's session; there the commands are `agenthub harness start` and `agenthub harness resume`, and the AgentHub server spawns the copy. Steps run with `--setting-sources project,local`, so the human's user settings do not reach them. It spawns the same `claude` binary the human uses, so autonomous steps authenticate with the logged-in Claude Code account and count against its plan usage. Setting `ANTHROPIC_API_KEY` in a step's environment switches that step to API billing; `defaults.yaml: auth: account | api_key` per workflow, default `account`. First thing to verify at build time: the keychain credential is reachable from a process the script launches.
 
-**Write boundary.** The orchestrator writes only to `runs/`, `workflow_logs/` and `worktrees/` under the data root, and pushes one ref, the run's feature branch, to the project's `origin` (step 18b). Steps it launches may write only to their worktree, their run folder, and `agentmds/<project>/AGENTS.md` (build-context gap-filling, 4.5; build-plan, for run/test instructions its change introduces; chat edits to spec/plan/ticket copy, 5.7). Nothing in a run may edit the skills (`skills/general/` under the code root, `skills/projects/` under the private root), `workflows/`, `agentmds/GENERAL.md`, `harness.yaml` or the orchestrator source: a run that edits a skill changes every future run without review, and one that edits its own workflow can change its routing or loop cap mid-flight. Enforced, not just instructed: each step is launched with a Claude Code settings file whose permission rules deny `Edit`/`Write` on those paths, and a hook checks its Bash commands by path (section 9). `harness_commit` in `state.json` ties every run to the harness version that produced it. Harness improvements are made in an ordinary session, by the human or with the manual `improve-harness` skill (4.7), never from inside a run.
+**Write boundary.** The orchestrator writes only to `runs/`, `workflow_logs/`, `worktrees/` and `services/` under the data root, and pushes one ref, the run's feature branch, to the project's `origin` (step 18b). Steps it launches may write only to their worktree, their run folder, and `agentmds/<project>/AGENTS.md` (build-context gap-filling, 4.5; build-plan, for run/test instructions its change introduces; chat edits to spec/plan/ticket copy, 5.7). Nothing in a run may edit the skills (`skills/general/` under the code root, `skills/projects/` under the private root), `workflows/`, `agentmds/GENERAL.md`, `harness.yaml` or the orchestrator source: a run that edits a skill changes every future run without review, and one that edits its own workflow can change its routing or loop cap mid-flight. Enforced, not just instructed: each step is launched with a Claude Code settings file whose permission rules deny `Edit`/`Write` on those paths, and a hook checks its Bash commands by path (section 9). `harness_commit` in `state.json` ties every run to the harness version that produced it. Harness improvements are made in an ordinary session, by the human or with the manual `improve-harness` skill (4.7), never from inside a run.
 
 ### 5.2 State file
 
@@ -562,9 +563,9 @@ observability/otel.env       (code root) the Claude Code variables above, conten
 
 ### 5.7 Questions to the human: pause, answer, re-entry
 
-Some steps hit a question only the human can answer: `triage` finds that a failure traces back to the spec (`spec_issue`), the loop cap is reached, `build-context` cannot reproduce the ticket, or a setup command fails. GATE 1 and GATE 2 are questions of the same kind. The run does not wait at a terminal. Instead:
+Some steps hit a question only the human can answer: `triage` finds that a failure traces back to the spec (`spec_issue`), the loop cap is reached, `build-context` cannot reproduce the ticket, a setup command fails, or a service the project needs stays down (6.4). GATE 1 and GATE 2 are questions of the same kind. The run does not wait at a terminal. Instead:
 
-1. **Notify and pause** (`on_question: pause`, the default in both workflows). The orchestrator prints the question (and, on macOS, plays a sound and shows a notification unless `HARNESS_NO_NOTIFY=1`, which AgentHub sets), writes it into the next decision file `runs/<feature>_<n>/decision_<feature>_<n>_v<k>.md` with frontmatter `kind: gate | question | setup` and `answered: false`, and the run ends `paused`. There is no timeout.
+1. **Notify and pause** (`on_question: pause`, the default in both workflows). The orchestrator prints the question (and, on macOS, plays a sound and shows a notification unless `HARNESS_NO_NOTIFY=1`, which AgentHub sets), writes it into the next decision file `runs/<feature>_<n>/decision_<feature>_<n>_v<k>.md` with frontmatter `kind: gate | question | setup | service` and `answered: false`, and the run ends `paused`. There is no timeout.
 2. **Answer through AgentHub.** AgentHub surfaces the question (`orchestrator.pending_question` gives it the kind, step, reason, question, decision file and rendered chat prompt). The human's reply reaches an AI user as a ticket comment; the AI user follows the chat rules of the asking skill (`plan` at GATE 1, `triage` for `spec_issue` and the loop cap, `build-context`, `final-report` at GATE 2): when the human agrees on a resolution it **proposes the edit as a high-level summary and applies it only on explicit approval**. The summary is a few plain-language bullets on what changes and why; the human is deciding, not reviewing text, so the diff is shown only when asked. The full diff goes into the decision file as the record. It may change the run's spec, the latest plan or the ticket copy, always by writing the next version (`spec_<feature>_<n>_v2.md`, never in place), so section 1 holds and the pre-edit text stays on disk. It never edits code or test cases: those go through build and testcase-builder so review and tests are not bypassed. It then records the answer under `## Answer` with `answered: true` and runs `agenthub harness resume <run-id>`.
    **Release.** `agenthub-harness resume <run-id>` routes the run from the recorded answer. A question whose decision file does not say `answered: true` stays paused; no chat opens. A gate continues only when `HARNESS_GATE_RELEASE` equals the decision file's name: AgentHub sets it only after the human's reply, so a gate stays paused, even with `answered: true`, until the human has answered.
    **Terminal chat** (`on_question: chat`, kept from the original harness, unused by AgentHub): instead of pausing, the orchestrator launches an interactive Claude session with the same skill, the run artifacts and the question preloaded, under the same rules. The skill writes the decision file with `answered: true` as its last action; a `Stop` hook (`harness/hooks/chat_done.py`) then creates a marker file (`runs/<run-id>/log/chat_done`), and the orchestrator, which waits on the chat process, ends the chat and continues the run. `/exit` or Ctrl+D still ends the chat at any time.
@@ -670,11 +671,35 @@ Tickets reference the project by name in their frontmatter (`project: <name>`); 
 
 1. `git fetch` in `worktrees/<project>/.base/`, then `git worktree add worktrees/<project>/<feature>_<n> -b <feature>_<n> origin/<base_branch>`.
 2. `link_worktree` (6.1): skill links and the `CLAUDE.md` imports.
-3. Runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
+3. Brings up the project's services (6.4), then runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
 
 The `setup` list is the machine-readable version of what the AGENTS.md says in prose under "how to obtain secrets and config" and "how to run the project": the orchestrator runs the list, the model reads the prose. They must agree; `improve-harness` flags it when a run's build-context had to discover a setup step the list lacks.
 
 Setup commands never write outside the worktree (no `~/.config` edits, no global installs); dependency caches shared across worktrees are the package manager's concern, not the harness's. Dependency folders are excluded from the archive zip (4.4), so a restored archive needs the setup list run again.
+
+### 6.4 Services a project's steps need
+
+Some projects need something running on the machine while their steps work: a tunnel to a dev database, a local emulator. `harness.yaml` names each one once under `services`, and a project lists the ones its steps need:
+
+```yaml
+services:
+  dev-db-tunnel:
+    start: ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L 5432:localhost:5432 <dev server>
+    check: pg_isready -h localhost -p 5432
+    ready_timeout: 30        # seconds `check` may take to pass after `start`; 30 when left out
+projects:
+  webapp:
+    services: [dev-db-tunnel]
+```
+
+`start` runs the service in the foreground for as long as it is up; `check` exits 0 when the service answers. The orchestrator owns the lifecycle, no skill does:
+
+- **Before the setup list of step 2 and before every AI step** it runs `check`. A service that does not answer is started with `start`, in a session of its own, with its output in `<data root>/services/<name>.log`, and the step waits until `check` passes.
+- **A service that stays down pauses the run before the step** (5.7, `kind: service`), with the output of the start command in the question. After the human's answer the same step is tried again; a pause at step 2 re-runs step 2. So no step starts without its services, and no test round is spent on cases that are blocked because one was down.
+- **The run releases its services when its process ends** (a pause, a failure, the end of the run, a stop by AgentHub) and while it sleeps until the usage limit resets (5.8). A released service is stopped once no other harness process uses it: every process that uses one is written into `<data root>/services/<name>.json`, so runs of the same project, or of two projects that list the same service, share one instance, and the last to leave stops it.
+- **A service the harness did not start is never stopped.** When `check` already passes without a process of the harness (the human's own tunnel, a database that is local on that machine), the run uses it as it is.
+
+A step does not start or stop a service itself. When a service drops in the middle of a step, the step reports what it could not do, and the orchestrator brings the service back before the next step.
 
 ---
 

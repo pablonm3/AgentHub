@@ -54,6 +54,7 @@ from .observability import Observability, telemetry_env_disabled
 from .paths import Layout
 from .render import render
 from .runlog import write_log
+from .services import ServiceDown, Services
 from .state import State, now_iso
 from .tickets import load_ticket
 
@@ -175,6 +176,7 @@ class Orchestrator:
         self.worktree = layout.worktree(self.project.name, state.run_id)
         self.settings_file = self.log_dir / "step_settings.json"
         self.chat_settings_file = self.log_dir / "chat_settings.json"
+        self.services = Services(layout.services, manifest.services_of(self.project), holder=state.run_id)
 
     def _write_settings(self) -> None:
         """The Claude Code settings of the run's steps and chats; written by start and resume, so that
@@ -292,6 +294,11 @@ class Orchestrator:
                 print("  " + line)
         setup_log = self.log_dir / "02-setup.txt"
         while True:
+            if not self._services_ready("2"):
+                st.end_step(exe, "failed", outcome="a service the project needs is down")
+                st.save()
+                self._release_services()
+                return
             ok, failing, tail = wt.run_setup(self.worktree, self.project.setup, setup_log)
             if ok:
                 break
@@ -314,6 +321,7 @@ class Orchestrator:
             if outcome.paused:
                 st.end_step(exe, "failed", outcome=f"setup failed: {failing}")
                 st.save()
+                self._release_services()
                 return
         st.end_step(exe, "done", outcome="worktree ready")
         st["current"] = self.wf.first_ai_or_gate()
@@ -351,6 +359,7 @@ class Orchestrator:
                 st.save()
                 print("\ninterrupted; `agenthub-harness resume` continues the current step")
         finally:
+            self._release_services()
             st.save()
             self._write_run_log()
         return st.status
@@ -380,6 +389,8 @@ class Orchestrator:
         if reason:
             st.mark_skipped(step.id, reason)
             self._advance(step.id)
+            return
+        if not self._services_ready(step.id):
             return
         exe = self._continuable_execution(step)
         started_over = False
@@ -597,12 +608,19 @@ class Orchestrator:
         notify(f"harness · {st.run_id}", message)
         st["limit_wait"] = {"step": step.id, "until": until}
         st.save()
+        self._release_services()
         try:
             _sleep_until(until)
         finally:
             st["limit_wait"] = None
             st.save()
         self._check_collector(quiet=True)
+        try:
+            self._start_services()
+        except ServiceDown as down:
+            # the run ends failed; `resume` asks the human about the service before it continues the step
+            print(f"   service {down.service.name} did not come back after the wait:\n{down.detail}")
+            return False
         return True
 
     def _finish_execution(self, step: Step, exe: dict, outputs: dict[str, Path], res: StepResult) -> None:
@@ -855,8 +873,9 @@ class Orchestrator:
         if pending["kind"] == "gate":
             if not outcome.paused:
                 self._route_after_gate(self.wf.step(pending["step"]), outcome)
-        elif pending["kind"] == "setup":
-            if not outcome.paused:
+        elif pending["kind"] in ("setup", "service"):
+            # a service that stayed down before a later step: that step is still the current one and tries again
+            if not outcome.paused and pending["step"] == "2":
                 self.state["current"] = "2"
                 self._step2_prepare_worktree()
         else:
@@ -908,7 +927,7 @@ class Orchestrator:
         st["status"] = "running"
         if decision_file.exists():
             self._record_decision(pending, decision_file)
-        if pending["kind"] in ("gate", "setup"):
+        if pending["kind"] in ("gate", "setup", "service"):
             return ChatOutcome(changed=changed)
         # question chats: 5.7 table
         reentry = {**CHAT_REENTRY_DEFAULT, **{str(k): str(v) for k, v in (self.wf.raw.get("chat_reentry") or {}).items()}}
@@ -956,12 +975,15 @@ class Orchestrator:
     def _record_decision(self, pending: dict, decision_file: Path) -> None:
         """Attach the decision file to the asking step's latest execution so the run log links it."""
         rel = self.layout.rel(decision_file)
-        for exe in reversed(self.state["executions"]):
-            if exe["step"] == pending["step"]:
-                outs = exe.setdefault("out", [])
-                if rel not in outs:
-                    outs.append(rel)
-                return
+        executions = self.state["executions"]
+        # a service pause comes before the step's execution begins: without an earlier execution of
+        # that step, the file goes with the last thing the run did, so the step's numbering is kept
+        last = executions[-1:] if pending["kind"] == "service" else []
+        for exe in [*(e for e in reversed(executions) if e["step"] == pending["step"]), *last]:
+            outs = exe.setdefault("out", [])
+            if rel not in outs:
+                outs.append(rel)
+            return
         self.state["executions"].append(
             {
                 "step": pending["step"],
@@ -992,6 +1014,44 @@ class Orchestrator:
             "## Answer\n\n_(pending: the run paused. Write the answer here, set `answered: true` above, then resume the run "
             f"with `agenthub harness resume {self.state.run_id}`)_\n"
         )
+
+    # ================================================================== services (spec 6.4)
+    def _start_services(self) -> None:
+        for line in self.services.ensure():
+            print(f"   {line}")
+
+    def _release_services(self) -> None:
+        for line in self.services.release():
+            print(f"   {line}")
+
+    def _services_ready(self, asking_step: str) -> bool:
+        """Bring up the services the project's steps need. False when one stays down and the run
+        paused on it; after an answer the same step comes here again."""
+        while True:
+            try:
+                self._start_services()
+                return True
+            except ServiceDown as down:
+                service = down.service
+                print(f"service {service.name} is down:\n{down.detail}")
+                question = (
+                    f"The service `{service.name}`, which the steps of project {self.project.name} need, does not answer "
+                    f"(`{service.check}` fails) and its start command `{service.start}` did not bring it up, so step "
+                    f"{asking_step} did not start. Output:\n\n```\n{down.detail}\n```\n\n"
+                    "Help the human fix the cause (see the project AGENTS.md for how the dev server and the database are "
+                    "reached). When it is fixed, record it in the decision file and resume the run: the orchestrator "
+                    f"starts the service again and goes on with step {asking_step}."
+                )
+                outcome = self.ask_human(
+                    asking_step=asking_step,
+                    kind="service",
+                    reason=f"service {service.name} is down",
+                    question=question,
+                    chat_skill=None,
+                    chat_prompt_rel=self.wf.raw.get("service_chat_prompt"),
+                )
+                if outcome.paused:
+                    return False
 
     # ================================================================== orchestrator steps
     def _handle_action(self, step: Step) -> None:
@@ -1077,6 +1137,7 @@ class Orchestrator:
             "run_dir": str(self.run_dir),
             "run_dir_rel": self.layout.rel(self.run_dir),
             "harness_root": str(self.layout.root),
+            "services_dir": str(self.layout.services),
             "agentsmd": str(self.layout.private_path(self.project.agentsmd)),
             "templates": str(self.wf.dir / "templates"),
             "iteration": st["iteration"],
