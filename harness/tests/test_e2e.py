@@ -145,9 +145,11 @@ def test_happy_path(root, monkeypatch):
     assert st.step("13")["outcome"] == "10/10 pass"
     assert st.step("13b")["outcome"] == "no UI cases"
     assert (run_dir / "log" / "13b.jsonl").exists()
-    # step 13b gets the Playwright MCP server, its output dir resolved into the run log; no other step gets one
+    # step 13b gets the Playwright MCP server, its output dir resolved to the evidence folder of the prompt
+    # (the server refuses to write a screenshot anywhere else outside the worktree); no other step gets one
     mcp = json.loads((run_dir / "log" / "mcp_13b.json").read_text())["mcpServers"]["playwright"]
-    assert mcp["args"][-1] == f"{run_dir}/log/playwright_13b_iter1"
+    assert mcp["args"][-1] == f"{run_dir}/ui_demo-feat_1_iter1"
+    assert f"evidence folder for screenshots: {mcp['args'][-1]}/\n" in _step_prompt(root, "13b", 1)
     launch = json.loads((run_dir / "log" / "13b.jsonl").read_text().splitlines()[0])["argv"]
     assert launch[launch.index("--mcp-config") + 1] == str(run_dir / "log" / "mcp_13b.json")
     assert sorted(p.name for p in (run_dir / "log").glob("mcp_*.json")) == ["mcp_13b.json"]

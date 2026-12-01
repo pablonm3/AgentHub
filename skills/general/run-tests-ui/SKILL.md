@@ -19,7 +19,7 @@ Non-interactive when the invocation names them.
 
 1. Select the cases: those with `runner: ui`; all of them, or only those tagged `smoke` when the rule is `smoke` and this is iteration 2 or later. If there are none, write the report with `total: 0` and summary `no UI cases` and stop.
 2. Pick the browser tool this session has, in this order, and record it in the frontmatter as `browser`:
-   - Playwright MCP tools (`mcp__playwright__*`; step 13b of a run gets them, headless in a fresh profile): give screenshots an absolute filename, since a relative one is saved in the working directory, i.e. the worktree;
+   - Playwright MCP tools (`mcp__playwright__*`; step 13b of a run gets them, headless in a fresh profile): give screenshots an absolute filename, since a relative one is saved in the working directory, i.e. the worktree. The server writes only inside its output folder and the working directory; in a run its output folder is the evidence folder;
    - Claude in Chrome tools (`mcp__claude-in-chrome__*`), when the skill is called by hand in a session that has them: open a new tab, never reuse the human's tabs;
    - the Playwright library, only if the worktree environment already provides it (`python -c "import playwright"` or `npx playwright --version` succeeds without installing);
    - none: every case is `blocked` with the reason "no browser tool available".
