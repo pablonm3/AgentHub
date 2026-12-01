@@ -231,16 +231,26 @@ def test_settings_file(tmp_path):
     assert BridgeSettings.load(tmp_path / "missing.yaml") == BridgeSettings(None, True)
     (tmp_path / "config.yaml").write_text("signoz_stack: ~/stack\nstop_signoz_when_idle: false\n")
     assert BridgeSettings.load(tmp_path / "config.yaml") == BridgeSettings(Path("~/stack").expanduser(), False)
+    (tmp_path / "config.yaml").write_text("signoz_stack: signoz\n")  # relative: from the settings file's folder
+    assert BridgeSettings.load(tmp_path / "config.yaml") == BridgeSettings(tmp_path / "signoz", True)
+
+
+def test_the_stack_gets_the_private_env_file_and_the_apps_data_folder(tmp_path, env):
+    b = Bridge(tmp_path, env, settings={"signoz_stack": "signoz"})
+    stack = ClaudeBridge(b.config, environ={}).stack
+    assert stack.dir == env.private / "claude_bridge" / "signoz"
+    assert stack.data_dir == b.config.data_dir / "signoz" and stack.env_file == env.private / ".env"
 
 
 # ================================================================ the SigNoz stack (fake docker)
 FAKE_DOCKER = """#!{python}
-import pathlib, sys
+import os, pathlib, sys
 here = pathlib.Path(__file__).parent
 with open(here / "docker.log", "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "info":
     sys.exit(1 if (here / "not-running").exists() else 0)
+(here / "compose-data-dir").write_text(os.environ.get("SIGNOZ_DATA_DIR", ""))
 if (here / "compose-fails").exists():
     sys.stderr.write("compose says no\\n")
     sys.exit(1)
@@ -275,6 +285,18 @@ def test_the_stack_is_started_with_compose_and_stopped_with_its_data_kept(stack)
     assert stack.ensure_up() is None and len(stack.docker_calls()) == 2  # already up: Docker is not asked again
     assert stack.down() is None and not stack.is_up()
     assert stack.docker_calls()[2:] == ["info", f"{compose} down"]
+
+
+def test_compose_gets_the_env_file_and_the_data_folder_it_binds(stack, tmp_path):
+    stack.data_dir, stack.env_file = tmp_path / "data" / "signoz", tmp_path / "private.env"
+    stack.env_file.write_text("OTLP_GRPC_PORT=4317\n")
+    assert stack.ensure_up() is None
+    assert stack.docker_calls()[1] == f"compose -f {stack.compose_file} --env-file {stack.env_file} up -d"
+    assert (tmp_path / "compose-data-dir").read_text() == str(stack.data_dir)
+    assert all((stack.data_dir / name).is_dir() for name in ("clickhouse", "zookeeper", "sqlite"))
+    assert not (stack.dir / "data").exists()  # nothing that changes at run time is written into the stack folder
+    stack.env_file.unlink()  # without the file compose is left to read the `.env` next to the compose file
+    assert stack.down() is None and stack.docker_calls()[-1] == f"compose -f {stack.compose_file} down"
 
 
 def test_why_the_stack_did_not_start(stack, tmp_path, monkeypatch):

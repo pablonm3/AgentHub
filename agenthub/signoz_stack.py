@@ -3,10 +3,15 @@
 The harness copy never starts a collector: `harness/observability.py` only probes one. A harness
 driven from a Claude Code session on the human's own computer has nobody else to start it, so the
 Claude bridge does, with this module. The web app never imports it.
+
+The stack folder holds `docker-compose.yml` and the files it mounts, and nothing that changes at
+run time: the compose file binds its databases under `SIGNOZ_DATA_DIR`, which this module sets to
+its data folder, and takes its ports, image tags and secrets from the env file this module names.
 """
 
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import subprocess
@@ -24,9 +29,18 @@ class SignozStack:
     port_wait_s = 90
     poll_s = 3.0
 
-    def __init__(self, stack_dir: Path, obs: Observability, docker: str = "docker"):
+    def __init__(
+        self,
+        stack_dir: Path,
+        obs: Observability,
+        docker: str = "docker",
+        data_dir: Path | None = None,
+        env_file: Path | None = None,
+    ):
         self.dir = stack_dir
         self.compose_file = stack_dir / "docker-compose.yml"
+        self.data_dir = data_dir or stack_dir / "data"
+        self.env_file = env_file  # None or missing: compose reads the `.env` next to the compose file
         self.obs = obs
         self.docker = docker
 
@@ -43,7 +57,7 @@ class SignozStack:
         if problem:
             return problem
         for name in DATA_FOLDERS:
-            (self.dir / "data" / name).mkdir(parents=True, exist_ok=True)
+            (self.data_dir / name).mkdir(parents=True, exist_ok=True)
         print("signoz: docker compose up -d …", flush=True)
         up = self._compose("up", "-d")
         if up.returncode != 0:
@@ -54,7 +68,7 @@ class SignozStack:
         return None
 
     def down(self) -> str | None:
-        """Stop the containers; their data stays in the stack folder. None when done, else why not."""
+        """Stop the containers; their data stays in the data folder. None when done, else why not."""
         if not self.compose_file.is_file():
             return f"no docker-compose.yml in {self.dir}"
         problem = self._docker_problem()
@@ -85,9 +99,11 @@ class SignozStack:
         return self._docker_problem()
 
     def _compose(self, *args: str) -> subprocess.CompletedProcess:
-        # no --env-file: compose reads the `.env` next to the compose file
-        cmd = [self.docker, "compose", "-f", str(self.compose_file), *args]
-        return subprocess.run(cmd, cwd=self.dir, capture_output=True, text=True, check=False)
+        cmd = [self.docker, "compose", "-f", str(self.compose_file)]
+        if self.env_file and self.env_file.is_file():
+            cmd += ["--env-file", str(self.env_file)]
+        env = {**os.environ, "SIGNOZ_DATA_DIR": str(self.data_dir)}
+        return subprocess.run([*cmd, *args], cwd=self.dir, env=env, capture_output=True, text=True, check=False)
 
     def _wait(self, answered, wait_s: float | None = None) -> bool:
         deadline = time.monotonic() + (self.port_wait_s if wait_s is None else wait_s)

@@ -27,15 +27,16 @@ the run's gates reach Pablo as comments.
 | `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
-| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions and settings (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here |
+| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here |
 | `prototype/Main.dc.html` | the interface prototype the UI follows (a claude.ai Design artboard; it does not render on its own) |
-| `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees) |
+| `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees), `signoz/` (the databases of the Claude bridge's SigNoz stack) |
 
 ## Install
 
 Needs Python 3.11+, `uv`, Node 22 with npm, `git`, and the `claude` CLI logged in on this machine
 (`claude auth login`). `gh` logged in on `github.com` is needed only to let "New project" create a
-repository; without it the form asks for the URL of an existing repository and says why.
+repository; without it the form asks for the URL of an existing repository and says why. Docker is
+needed only for the telemetry stack of the Claude bridge.
 
 ```bash
 git clone --recurse-submodules <this repo's URL>   # or, in a clone: git submodule update --init
@@ -72,6 +73,13 @@ uv run claude-bridge status [<run-id>]
 uv run claude-bridge resume <run-id>            # after the answer is recorded in the decision file
 uv run claude-bridge obs up | down | open       # the SigNoz stack by hand; `up` keeps it up after a run
 ```
+
+The stack is a Docker Compose folder: `signoz_stack` in `private/claude_bridge/config.yaml` names
+it, and a relative path there starts at that file's folder (`private/claude_bridge/signoz/`). The
+bridge passes `private/.env` to it as its env file (ports, image tags, secrets) and makes it keep
+its databases in `data/signoz/`, so a new clone needs only Docker to run with telemetry; that
+folder's `README.md` has the first start on a computer. A stack that does not start does not stop a
+run: the bridge says why and the run goes on without telemetry.
 
 `setup` makes Claude Code load `private/claude_bridge/CLAUDE_BRIDGE.md`, the rules of that session.
 No session of the web app reads them: its tasks and harness steps exclude the root `CLAUDE.md`. The
