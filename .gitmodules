@@ -1,3 +1,7 @@
 [submodule "private"]
 	path = private
 	url = ../AgentHub-private.git
+	# the folder follows the latest main of its repository (README, Install). The commit this
+	# repo records for it is not kept up to date, so git is told not to report it as modified
+	branch = main
+	ignore = all

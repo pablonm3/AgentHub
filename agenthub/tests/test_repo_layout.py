@@ -91,3 +91,22 @@ def test_private_folder_content():
 def test_the_submodule_url_names_no_account():
     text = (ROOT / ".gitmodules").read_text()
     assert "url = ../AgentHub-private.git" in text
+
+
+def test_the_private_folder_follows_the_latest_main_of_its_repository():
+    # Constraint: a clone gets the private folder at the latest main, never at the commit this repo records
+    # Input: .gitmodules, and the clone command and the deploy script of the repo
+    # Expected output: the submodule names branch main and is not reported as modified; the clone command
+    #                  and the deploy's first fetch both take the remote branch
+    settings = subprocess.run(
+        ["git", "config", "-f", str(ROOT / ".gitmodules"), "--get-regexp", r"^submodule\.private\."],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    assert "submodule.private.branch main" in settings
+    assert "submodule.private.ignore all" in settings
+    readme = (ROOT / "README.md").read_text()
+    assert "git clone --recurse-submodules --remote-submodules " in readme
+    assert "git submodule update --init --remote" in readme
+    deploy = (ROOT / "deploy" / "deploy_app.sh").read_text()
+    assert "git submodule update --quiet --init --remote private" in deploy
+    assert 'git -C private pull --quiet --ff-only origin "$PRIVATE_BRANCH"' in deploy
