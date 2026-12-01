@@ -4,8 +4,9 @@
 same when a Claude Code session (or the human) types the command: every `agenthub-harness` command
 goes through it with the three roots set, and around `run` and `resume` it
 
-- starts the SigNoz stack named in `<private>/claude_bridge/config.yaml`, and stops it afterwards
-  when no other run of this bridge is alive;
+- starts the SigNoz stack named in `<private>/claude_bridge/config.yaml`, with `<private>/.env` as
+  its env file and `<data>/signoz/` as its data folder, and stops it afterwards when no other run
+  of this bridge is alive;
 - makes the run pause on every question (`on_question=pause`): the session relays it to the human;
 - refuses `resume` until the decision file says `answered: true`, and releases a gate with it;
 - commits and pushes the private folder when the run's process exits, as the web app does.
@@ -41,6 +42,7 @@ BRIDGE_FOLDER = "claude_bridge"
 INSTRUCTIONS = "CLAUDE_BRIDGE.md"
 SETTINGS = "config.yaml"
 KEPT_UP = "kept-up"  # written by `obs up`: the stack was started by hand and is not stopped after a run
+STACK_DATA = "signoz"  # the stack's databases, in the app's data folder
 # set in an AgentHub task (the first two) and in a harness step: runs do not start from there
 FOREIGN_SESSION_VARS = ("AGENTHUB_TASK_TOKEN", "AGENTHUB_TASK_ID", "HARNESS_RUN_ID")
 STACK_COMMANDS = ("up", "down", "open")
@@ -66,7 +68,8 @@ class BridgeSettings:
         data = (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
         stack = data.get("signoz_stack")
         return cls(
-            signoz_stack=Path(str(stack)).expanduser() if stack else None,
+            # a relative path starts at the settings file's folder, so the file is the same on every machine
+            signoz_stack=path.parent / Path(str(stack)).expanduser() if stack else None,
             stop_signoz_when_idle=bool(data.get("stop_signoz_when_idle", True)),
         )
 
@@ -81,7 +84,16 @@ class ClaudeBridge:
         self.private = PrivateSync(config.private_dir)
         self.live_runs = config.orchestrator_dir / BRIDGE_FOLDER  # one `<pid>.pid` per `run`/`resume` under way
         stack_dir = self.settings.signoz_stack
-        self.stack = SignozStack(stack_dir, Observability(self.layout)) if stack_dir else None
+        self.stack = (
+            SignozStack(
+                stack_dir,
+                Observability(self.layout),
+                data_dir=config.data_dir / STACK_DATA,
+                env_file=config.private_dir / ".env",  # the file `Observability` reads the ports from
+            )
+            if stack_dir
+            else None
+        )
 
     # ================================================================ commands
     def dispatch(self, argv: list[str]) -> int:
@@ -214,6 +226,10 @@ class ClaudeBridge:
         problem = self.stack.ensure_up()
         if problem:
             _say(f"telemetry is off: SigNoz did not start ({problem}). The run goes on without it")
+            return
+        problem = self.stack.telemetry_problem()
+        if problem:
+            _say(f"telemetry is off: {problem}. The run goes on without it")
 
     def _stop_stack_when_idle(self) -> None:
         if self.stack is None or not self.settings.stop_signoz_when_idle or (self.live_runs / KEPT_UP).exists():
@@ -257,6 +273,10 @@ class ClaudeBridge:
                 subprocess.run(["open", url], check=False)
         else:
             print(self.stack.obs.status_text())
+        if action != "down":
+            problem = self.stack.telemetry_problem()  # the stack is up all the same: `open` shows where to sign up
+            if problem:
+                _say(problem)
         return 0
 
     # ================================================================ set-up
