@@ -1,15 +1,24 @@
-"""The knowledge base of each AI user: the md files of `private/knowledge/<AI user id>/`.
+"""The knowledge bases: the md files of `private/knowledge/<AI user id>/` and of the shared one,
+`private/knowledge/shared/`, which every AI user's tasks load next to their own.
 
-Pablo lists, reads, creates, changes and deletes them in Settings; the AI user's own sessions may add
-files there directly. The files are the only store: every request reads the disk, and a folder that
-does not exist is an empty knowledge base. Every change made here is committed and pushed with the
-private folder's sync; a failed push is returned as a `warning`, never as an error.
+Pablo lists, reads, creates, changes and deletes them in Settings; the AI users' own sessions may add
+files there directly, and the memory flush writes its `learned_*.md` files through `put` and `remove`.
+The files are the only store: every request reads the disk, and a folder that does not exist is an
+empty knowledge base. Every change made in Settings is committed and pushed with the private folder's
+sync; a failed push is returned as a `warning`, never as an error.
+
+What AgentHub last saw of every file (name and content hash) is kept in memory, so the end of a turn
+can tell which files that turn's session created, changed or deleted (`take_changes`). Every write
+made here updates that state, so it is never shown as a change of an AI user.
 """
 
 from __future__ import annotations
 
+import hashlib
+import threading
 from contextlib import contextmanager
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Iterator
 
 from .errors import HubError
@@ -19,6 +28,8 @@ if TYPE_CHECKING:
 
 MAX_NAME = 100
 MAX_NAME_BYTES = 255  # what Linux file systems allow for one path component
+SHARED = "shared"  # the knowledge base of every AI user; no user has this id
+SHARED_BASE = {"id": SHARED, "name": "Shared"}
 
 
 def knowledge_dir(private_dir: Path, user_id: str) -> Path:
@@ -64,20 +75,113 @@ def read_text(path: Path) -> str:
     return path.read_bytes().decode("utf-8", errors="replace")
 
 
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """A knowledge file a turn's session created, changed or deleted."""
+
+    base: str
+    name: str
+    what: str  # created | changed | deleted
+
+
 class Knowledge:
     def __init__(self, hub: "Hub"):
         self.hub = hub
+        # knowledge base id → file name → SHA-256 of the content AgentHub last saw
+        self._known: dict[str, dict[str, str]] = {}
+        self._lock = threading.Lock()
+        self.baseline()
 
     @property
     def private_dir(self) -> Path:
         return self.hub.config.private_dir
 
+    def bases(self) -> list[str]:
+        """Every knowledge base id: the AI users' in the order of `users()`, then `shared`."""
+        return [u["id"] for u in self.hub.db.users() if u["kind"] == "ai"] + [SHARED]
+
     def all(self) -> dict[str, list[str]]:
-        """The file names of every AI user's knowledge base, keyed by user id."""
-        return {
-            u["id"]: [p.name for p in knowledge_files(self.private_dir, u["id"])]
-            for u in self.hub.db.users() if u["kind"] == "ai"
-        }
+        """The file names of every knowledge base, keyed by AI user id, `shared` last."""
+        return {base: [p.name for p in knowledge_files(self.private_dir, base)] for base in self.bases()}
+
+    # ------------------------------------------------------------ the known state
+    def _on_disk(self, base: str) -> dict[str, str]:
+        return {p.name: _digest(p) for p in knowledge_files(self.private_dir, base)}
+
+    def baseline(self) -> None:
+        """Every knowledge file as it is on disk becomes the known state: nothing found here is a turn's change."""
+        with self._lock:
+            self._known = {base: self._on_disk(base) for base in self.bases()}
+
+    def take_changes(self, bases: list[str]) -> list[FileChange]:
+        """What differs from the known state in those knowledge bases; the disk then becomes their known state."""
+        changes: list[FileChange] = []
+        with self._lock:
+            for base in bases:
+                now, before = self._on_disk(base), self._known.get(base, {})
+                for name in sorted(now.keys() | before.keys(), key=lambda n: (n.lower(), n)):
+                    if name not in before:
+                        changes.append(FileChange(base, name, "created"))
+                    elif name not in now:
+                        changes.append(FileChange(base, name, "deleted"))
+                    elif now[name] != before[name]:
+                        changes.append(FileChange(base, name, "changed"))
+                self._known[base] = now
+        return changes
+
+    def note_pulled(self, paths: list[str]) -> None:
+        """The knowledge files among these paths of `private/` (brought by a pull) take their state from the disk."""
+        with self._lock:
+            for rel in paths:
+                parts = PurePosixPath(rel).parts
+                if len(parts) != 3 or parts[0] != "knowledge":
+                    continue
+                base, name = parts[1], parts[2]
+                path = knowledge_dir(self.private_dir, base) / name
+                if is_knowledge_file(path):
+                    self._known.setdefault(base, {})[name] = _digest(path)
+                else:
+                    self._known.get(base, {}).pop(name, None)
+
+    def _note(self, base: str, path: Path) -> None:
+        """The file at `path` as it is now is known. Called with the lock held, right after a write."""
+        if is_knowledge_file(path):
+            self._known.setdefault(base, {})[path.name] = _digest(path)
+        else:
+            self._known.get(base, {}).pop(path.name, None)
+
+    # ------------------------------------------------------------ the memory flush's writes (no commit)
+    def put(self, base: str, name: str, text: str) -> str | None:
+        """Write one file: "created", "changed", or None when it already holds exactly this text."""
+        path = knowledge_dir(self.private_dir, base) / name
+        with self._lock:
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise HubError(f"{_shown(name)} cannot be written: something that is not a knowledge-base file is in the way", 409)
+            existed = path.exists()
+            if existed and read_text(path) == text:
+                self._note(base, path)
+                return None
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            self._note(base, path)
+        return "changed" if existed else "created"
+
+    def remove(self, base: str, name: str) -> bool:
+        """Delete one file; False when there was none."""
+        path = knowledge_dir(self.private_dir, base) / name
+        with self._lock:
+            if not is_knowledge_file(path):
+                return False
+            path.unlink()
+            self._note(base, path)
+        return True
+
+    # ------------------------------------------------------------ Settings
 
     def read(self, user_id: str, name: str) -> dict:
         user, path = self._checked(user_id, name)
@@ -89,7 +193,7 @@ class Knowledge:
     def create(self, user_id: str, name: str, content: object) -> dict:
         user, path = self._checked(user_id, name)
         text = _text(content)
-        with _refused_on_os_error(user, name, "written"):
+        with self._lock, _refused_on_os_error(user, name, "written"):
             _refuse_if_taken(user, path, name)
             # a regular file where a folder should be fails here, with the file system's reason
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,30 +203,33 @@ class Knowledge:
                     f.write(text)
             except FileExistsError:
                 raise _already_exists(user, name)
+            self._note(user["id"], path)
         return {"user_id": user["id"], "name": name, "content": text, **self._pushed(user, f"add {name}")}
 
     def save(self, user_id: str, name: str, content: object) -> dict:
         user, path = self._checked(user_id, name)
         text = _text(content)
-        with _refused_on_os_error(user, name, "written"):
+        with self._lock, _refused_on_os_error(user, name, "written"):
             self._require_file(user, path, name)
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
+            self._note(user["id"], path)
         return {"user_id": user["id"], "name": name, "content": text, **self._pushed(user, f"change {name}")}
 
     def delete(self, user_id: str, name: str) -> dict:
         user, path = self._checked(user_id, name)
-        with _refused_on_os_error(user, name, "deleted"):
+        with self._lock, _refused_on_os_error(user, name, "deleted"):
             self._require_file(user, path, name)
             path.unlink()
+            self._note(user["id"], path)
         return {"user_id": user["id"], "name": name, "deleted": True, **self._pushed(user, f"delete {name}")}
 
     def _checked(self, user_id: str, name: str) -> tuple[dict, Path]:
-        """The AI user and the file's path; raises before anything is written."""
-        user = self.hub.db.user(user_id)
+        """The knowledge base (an AI user, or `shared`) and the file's path; raises before anything is written."""
+        user = SHARED_BASE if user_id == SHARED else self.hub.db.user(user_id)
         if user is None:
             raise HubError("no such user", 404)
-        if user["kind"] != "ai":
+        if user is not SHARED_BASE and user["kind"] != "ai":
             raise HubError("only an AI user has a knowledge base", 422)
         problem = name_problem(name)
         if problem:

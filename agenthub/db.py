@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import DEFAULT_MODEL
+from .config import DEFAULT_MEMORY_FLUSH_MODEL, DEFAULT_MODEL
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS = Path(__file__).with_name("migrations")  # <version>_<name>.sql brings version - 1 to version
-VERSION = 2  # the version schema.sql creates
+VERSION = 3  # the version schema.sql creates
 ROLES = Path(__file__).parent / "prompts" / "roles"
 
 SEED_USERS = [
@@ -96,6 +96,8 @@ class Database:
             )
         conn.execute("INSERT INTO settings (key, value) VALUES ('default_model', ?)", (DEFAULT_MODEL,))
         conn.execute("INSERT INTO settings (key, value) VALUES ('activity_seen_comment_id', '0')")
+        conn.execute("INSERT INTO settings (key, value) VALUES ('memory_flush', 'on')")
+        conn.execute("INSERT INTO settings (key, value) VALUES ('memory_flush_model', ?)", (DEFAULT_MEMORY_FLUSH_MODEL,))
 
     def all(self, sql: str, args: tuple | list = ()) -> list[dict[str, Any]]:
         return [dict(r) for r in self.conn().execute(sql, args).fetchall()]

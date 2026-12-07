@@ -80,6 +80,20 @@ class ChildTasks:
                 return user
         raise HubError(f"{to.strip() or 'nobody'} cannot be asked. AI users you can ask: " + ", ".join(u["handle"] for u in others), 422)
 
+    def requests_of(self, parent_id: int) -> list[dict]:
+        """For each task the parent created, oldest first: its AI user and every request the parent sent it,
+        without the note and the ticket context AgentHub appended to the first one."""
+        out = []
+        for child in self.db.all("SELECT id, ai_user_id FROM tasks WHERE parent_task_id = ? ORDER BY id", (parent_id,)):
+            user = self.db.user(child["ai_user_id"])
+            sent = self.db.all(
+                "SELECT text FROM task_events WHERE task_id = ? AND kind = 'ai_user' AND from_task_id = ? ORDER BY id",
+                (child["id"], parent_id),
+            )
+            out.append({"task_id": child["id"], "ai_user_id": user["id"], "ai_user_name": user["name"],
+                        "requests": [_without_agenthub_note(r["text"]) for r in sent]})
+        return out
+
     # ================================================================ from the child, to its parent
     def report(self, child: dict, message: str, kind: str) -> bool:
         """Send a child's question, result or gate to the task it answers to; False when it answers to nobody."""
@@ -97,6 +111,13 @@ class ChildTasks:
 
 def _key(text: str) -> str:
     return text.strip().lstrip("@").lower().replace(" ", "").replace("_", "")
+
+
+def _without_agenthub_note(text: str) -> str:
+    """The text up to the first line that begins `> From AgentHub:` (the note `child_task.md` appends)."""
+    lines = text.splitlines()
+    end = next((i for i, line in enumerate(lines) if line.startswith("> From AgentHub:")), len(lines))
+    return "\n".join(lines[:end]).strip()
 
 
 def _quote(text: str) -> str:

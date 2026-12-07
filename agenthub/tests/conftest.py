@@ -78,6 +78,11 @@ class Env:
         path = self.fake_dir / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def flush_calls(self) -> list[dict]:
+        """The memory flush sessions the fake `claude` answered (argv, cwd, selected environment)."""
+        path = self.fake_dir / "flush_calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
     def gh_log(self) -> list[dict]:
         path = self.gh_dir / "gh.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -151,8 +156,16 @@ class App:
             return t if t["status"] != "running" and not self.hub.tasks.is_working(task_id) else None
         return wait_for(settled, timeout, f"task {task_id} to settle")
 
+    def wait_flush(self, timeout: float = 20) -> None:
+        """Until no memory flush is queued or running."""
+        wait_for(self.hub.memory_flush.idle, timeout, "the memory flush to end")
+
     def wait_idle(self, timeout: float = 20) -> None:
-        wait_for(lambda: not self.hub.tasks._active, timeout, "all turns to end")
+        def idle():
+            # under the task lock: a turn's end asks for its flush in the same locked step that ends the turn
+            with self.hub.tasks.lock:
+                return not self.hub.tasks._active and self.hub.memory_flush.idle()
+        wait_for(idle, timeout, "all turns and memory flushes to end")
 
 
 @pytest.fixture

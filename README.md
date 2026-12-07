@@ -10,6 +10,16 @@ which answers them itself or asks Pablo. Tasks are saved in a database, so they 
 later; the Tasks page shows each task's status, title, model, working time, token use, parent and
 child tasks.
 
+Each AI user has a knowledge base, and a shared one is loaded into every task of every AI user (md
+files in `private/knowledge/`, edited in Settings). When a task becomes done, a memory flush — one
+short session with no tools — reads what Pablo said since the task's last flush and saves the lasting
+facts as `learned_*.md` files of the task's own knowledge base or the shared one; a fact about
+another AI user's role is never saved, only shown as handed over or not saved. Every knowledge base
+change, by the flush or by an AI user's own turn, is a highlighted line on the task and one comment
+by AgentHub on its ticket. Settings has the flush's switch, its model (`opus` at first) and its
+sessions, tokens and facts added for the last 7 days and for all time; the page "Memory flushes"
+(`/settings/memory-flushes`) lists every flush session with what it changed.
+
 At its core AgentHub has its own copy of a coding harness (`agenthub-harness`): an AI user starts a
 harness run (context, spec, plan, build, tests, reviews, report) when a ticket's work needs it, and
 the run's gates reach Pablo as comments.
@@ -20,16 +30,16 @@ the run's gates reach Pablo as comments.
 |---|---|
 | `agenthub/` | the web server (FastAPI + SQLite): tickets, comments, tasks, AI turns, Activity, harness runs, reports |
 | `agenthub/ui_bridge.py`, `agenthub/claude_bridge.py` | the two ways into the harness copy: `ui_bridge` starts and watches the runs of the web app's tasks; `claude_bridge` is the `claude-bridge` command for a Claude Code session on your own computer (see Claude bridge), with `signoz_stack.py` to start its telemetry stack |
-| `agenthub/prompts/` | the AI users' rules, their starting role prompts, the first-message templates, and the texts that open the knowledge-base and other-AI-users sections of their instructions |
+| `agenthub/prompts/` | the AI users' rules, their starting role prompts, the first-message templates, the texts that open the knowledge-base and other-AI-users sections of their instructions, and the memory flush session's instructions (`memory_flush.md`) |
 | `agenthub/tests/` | pytest suite with a fake `claude` and a fake `gh`; `serve_fake.py` starts the app in fake mode |
 | `web/` | the UI (React, Vite, TypeScript), built to `web/dist` and served by the server |
 | `harness/`, `workflows/`, `skills/general/`, `agentmds/GENERAL.md`, `docs/WORKFLOW_SPEC.md`, `observability/otel.env` | the harness copy: orchestrator, workflows `feature-v1`, `regression-v1` and `research-v1`, the harness skills and rules |
 | `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
-| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the AI users' knowledge bases (`knowledge/`), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here, and it follows the latest `main` of that repository, not a recorded commit |
+| `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the knowledge bases (`knowledge/<AI user id>/` for each AI user and `knowledge/shared/` for all of them), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here, and it follows the latest `main` of that repository, not a recorded commit |
 | `prototype/Main.dc.html` | the interface prototype the UI follows (a claude.ai Design artboard; it does not render on its own) |
-| `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees), `signoz/` (the databases of the Claude bridge's SigNoz stack) |
+| `data/` | created at run time, never committed: `agenthub.db`, `tasks/<id>/` (workspace, turn and memory flush transcripts), `reports/<task id>/`, `orchestrator/` (the harness copy's tickets, runs, logs, worktrees), `signoz/` (the databases of the Claude bridge's SigNoz stack) |
 
 ## Install
 
@@ -108,7 +118,9 @@ installed, to see the "New project" form of a machine that cannot create a repos
 
 After the first fake turn the header shows the usage left of a `fable` session, `Week 78%` and
 `Fable week 63%`; edit `fake-claude/scenario.json` in the printed temp folder to try other figures
-(keys in `agenthub/tests/fake_claude.py`).
+(keys in `agenthub/tests/fake_claude.py`). The key `flush` scripts what every memory flush session
+answers (by default nothing to save), for example
+`"flush": {"changes": [{"action": "save", "knowledge_base": "engineer", "file": "learned_reports.md", "content": "Reports are written in HTML.", "sentence": "Reports in HTML.", "contradicts": ""}], "other_roles": []}`.
 
 ## Data
 

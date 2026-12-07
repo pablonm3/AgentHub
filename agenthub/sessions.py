@@ -4,6 +4,9 @@ A turn runs through the harness copy's `run_step` launcher. The first turn of a 
 session; every later turn continues it with `--resume`. The turn ends with structured output
 (`TURN_SCHEMA`) that says what Pablo (or the parent task of a child task) reads and whether the task
 waits on him, waits on a child task it created, or is done.
+
+A memory flush session (`run_flush`) is one `claude -p` process with no tool, no MCP server, no skill
+and none of the task's variables: it reads text and answers with structured output only.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from harness.link import _symlink
 from harness.observability import Observability
 
 from .config import Config
-from .knowledge import knowledge_dir, knowledge_files, read_text
+from .knowledge import SHARED, knowledge_dir, knowledge_files, read_text
 
 PROMPTS = Path(__file__).parent / "prompts"
 LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\r?\n)+")
@@ -46,6 +49,10 @@ DROP_PREFIXES = ("HARNESS_", "OTEL_", "CLAUDE_CODE_", "CLAUDECODE", "ANTHROPIC_"
 KEEP_FROM_BASE_ENV = {"HARNESS_ROOT", "HARNESS_PRIVATE_ROOT", "HARNESS_DATA_ROOT"}
 
 LOGIN_CACHE_S = 30
+FLUSH_TIMEOUT_S = 300  # a memory flush session that has not answered by then is ended
+# what a turn's session uses to act for its task; a flush session gets none of them, also not from the server's own environment
+TASK_VARIABLES = ("AGENTHUB_URL", "AGENTHUB_TASK_ID", "AGENTHUB_TASK_TOKEN", "AGENTHUB_AI_USER",
+                  "AGENTHUB_REPORTS_DIR", "AGENTHUB_REPORTS_URL")
 
 
 @dataclass
@@ -100,14 +107,17 @@ class Sessions:
         return "\n\n".join(parts) + "\n"
 
     def _knowledge_section(self, ai_user: dict) -> str:
-        """The AI user's own folder and the content of every file in it, each under its file name."""
+        """The AI user's own folder and the content of every file in it, each under its file name, then
+        every file of the shared knowledge base under `shared/<file name>`."""
         private = self.config.private_dir
-        folder = knowledge_dir(private, ai_user["id"])
-        intro = (PROMPTS / "knowledge_base.md").read_text().strip().replace("{folder}", str(folder))
-        files = knowledge_files(private, ai_user["id"])
-        if not files:
-            return intro + "\n\nIt held no files when this task started."
-        return "\n\n".join([intro, *(_titled(f"## {p.name}", _without_blank_edges(read_text(p))) for p in files)])
+        intro = (
+            (PROMPTS / "knowledge_base.md").read_text().strip()
+            .replace("{folder}", str(knowledge_dir(private, ai_user["id"])))
+            .replace("{shared_folder}", str(knowledge_dir(private, SHARED)))
+        )
+        own = [_titled(f"## {p.name}", _without_blank_edges(read_text(p))) for p in knowledge_files(private, ai_user["id"])]
+        shared = [_titled(f"## shared/{p.name}", _without_blank_edges(read_text(p))) for p in knowledge_files(private, SHARED)]
+        return "\n\n".join([intro, *(own or ["It held no files when this task started."]), *shared])
 
     # ------------------------------------------------------------ files of a task
     def task_dir(self, task_id: int) -> Path:
@@ -137,12 +147,17 @@ class Sessions:
         self.reports_dir(task_id).mkdir(parents=True, exist_ok=True)
         return ws
 
-    def env(self, task: dict, ai_user: dict, ticket_key: str | None) -> dict[str, str]:
+    def _session_env(self) -> dict[str, str]:
+        """What every session gets: the cleaned environment of the server, the protected paths, no notifications."""
         env = clean_env(base_env(self.layout, "account"))
         env["HARNESS_PROTECTED_PATHS"] = os.pathsep.join(str(p) for p in self.config.protected_code)
         env["HARNESS_NO_NOTIFY"] = "1"
         env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
         env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+        return env
+
+    def env(self, task: dict, ai_user: dict, ticket_key: str | None) -> dict[str, str]:
+        env = self._session_env()
         env.update(
             {
                 "AGENTHUB_URL": self.config.base_url,
@@ -153,6 +168,12 @@ class Sessions:
                 "AGENTHUB_REPORTS_URL": self.reports_url(task["id"]),
             }
         )
+        env.update(self.telemetry_env(task, ai_user, ticket_key))
+        return env
+
+    def flush_env(self, task: dict, ai_user: dict, ticket_key: str | None) -> dict[str, str]:
+        """A flush session's environment: no task token, so it can neither set a title nor create a task or a run."""
+        env = {k: v for k, v in self._session_env().items() if k not in TASK_VARIABLES}
         env.update(self.telemetry_env(task, ai_user, ticket_key))
         return env
 
@@ -221,22 +242,84 @@ class Sessions:
         out = valid_structured(res.raw_result.get("structured_output")) or (valid_structured(structured[-1]) if structured else None)
         stderr = _last_stderr(transcript)
         lost = bool(resume_session) and not res.ok and "no conversation found" in (stderr + res.result_text).lower()
-        error = None
-        if not res.ok:
-            if res.rate_limited:
-                when = _local_time(res.rate_limit_resets_at) if res.rate_limit_resets_at else "later"
-                error = f"usage limit reached; it resets {when}"
-            else:
-                error = (res.result_text or stderr or f"claude exited with code {res.returncode}").strip()[-600:]
         return TurnOutcome(
             ok=res.ok,
             structured=out,
             result_text=res.result_text,
             session_id=res.session_id,
             tokens=res.tokens,
-            error=error,
+            error=None if res.ok else _failure(res, stderr),
             rate_limit_resets_at=res.rate_limit_resets_at,
             session_lost=lost,
+        )
+
+    # ------------------------------------------------------------ one memory flush session
+    def run_flush(
+        self,
+        task: dict,
+        ai_user: dict,
+        ticket_key: str | None,
+        flush_id: int,
+        model: str,
+        system_prompt: str,
+        prompt: str,
+        schema: dict,
+        on_event: Callable[[dict], None],
+        on_process: Callable[[subprocess.Popen], None],
+    ) -> TurnOutcome:
+        """One session with no tools in an empty folder; `structured` is its raw answer when that is an object."""
+        tdir = self.task_dir(task["id"])
+        cwd = tdir / "flush"  # empty: no skills, no instructions file
+        cwd.mkdir(parents=True, exist_ok=True)
+        settings = write_step_settings(self.layout, tdir / "flush_settings.json", protected=self.config.protected_code)
+        transcript = tdir / "log" / f"flush_{flush_id}.jsonl"
+        # `--tools` takes several values, so it must not stand right before the prompt
+        extra = [
+            "--tools", "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--json-schema", json.dumps(schema),
+            "--system-prompt", system_prompt,
+        ]
+        structured: list[Any] = []
+
+        def handle(ev: dict) -> None:
+            if ev.get("type") == "result" and ev.get("structured_output") is not None:
+                structured.append(ev["structured_output"])
+            on_event(ev)
+
+        timeout_s = FLUSH_TIMEOUT_S
+        try:
+            res = run_step(
+                layout=self.layout,
+                prompt=prompt,
+                cwd=cwd,
+                transcript=transcript,
+                settings_file=settings,
+                env=self.flush_env(task, ai_user, ticket_key),
+                permission_mode="dontAsk",
+                model=model,
+                timeout_s=timeout_s,
+                quiet=True,
+                extra_args=extra,
+                on_event=handle,
+                on_process=on_process,
+                new_process_group=True,
+            )
+        except (OSError, SystemExit) as e:
+            return TurnOutcome(ok=False, error=f"could not start claude: {e}")
+        answer = res.raw_result.get("structured_output")
+        if answer is None and structured:
+            answer = structured[-1]
+        return TurnOutcome(
+            ok=res.ok,
+            structured=answer if isinstance(answer, dict) else None,
+            result_text=res.result_text,
+            session_id=res.session_id,
+            tokens=res.tokens,
+            error=None if res.ok else _failure(res, _last_stderr(transcript), timeout_s),
+            rate_limit_resets_at=res.rate_limit_resets_at,
         )
 
     # ------------------------------------------------------------ login
@@ -332,6 +415,16 @@ def _last_stderr(transcript: Path) -> str:
         if ev.get("type") == "harness" and ev.get("event") == "stderr":
             return str(ev.get("text") or "")
     return ""
+
+
+def _failure(res: Any, stderr: str, timeout_s: float | None = None) -> str:
+    """Why a session failed, as the task shows it: a time-out, the usage limit, or what claude said."""
+    if res.timed_out:
+        return f"no answer within {timeout_s:g} s"
+    if res.rate_limited:
+        when = _local_time(res.rate_limit_resets_at) if res.rate_limit_resets_at else "later"
+        return f"usage limit reached; it resets {when}"
+    return (res.result_text or stderr or f"claude exited with code {res.returncode}").strip()[-600:]
 
 
 def _local_time(epoch: int) -> str:

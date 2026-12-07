@@ -18,7 +18,19 @@ import {
   viewTicketOf,
 } from './store'
 import { dark, font } from './theme'
-import { Avatar, Button, CloseButton, Dialog, EditableTitle, Markdown, Select, TaskStatusPill, Timer, TokenCounts } from './ui'
+import {
+  Avatar,
+  Button,
+  CloseButton,
+  Dialog,
+  EditableTitle,
+  KnowledgeNote,
+  Markdown,
+  Select,
+  TaskStatusPill,
+  Timer,
+  TokenCounts,
+} from './ui'
 import { MicButton, useDictation } from './voice'
 
 /** One task's chat, opened from the Tasks page or from a ticket's Tasks block. */
@@ -109,7 +121,13 @@ export default function TaskDialog() {
             />
           </span>
           <Timer task={task} style={{ color: dark.bright, fontSize: 13 }} />
-          <TokenCounts session={task.session_tokens} harness={task.harness_tokens} darkMode style={{ color: dark.bright }} />
+          <TokenCounts
+            session={task.session_tokens}
+            harness={task.harness_tokens}
+            memory={task.memory_flush_tokens}
+            darkMode
+            style={{ color: dark.bright }}
+          />
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
             {task.status === 'running' && (
               <Button kind="darkOutline" compact onClick={() => runInBackground(act(() => api.stopTask(task.id)))}>
@@ -379,6 +397,8 @@ function ChatLine({ event, user, handles, now }: { event: ChatEvent; user: User 
           <Markdown text={event.text} handles={handles} />
         </div>
       )
+    case 'knowledge':
+      return <KnowledgeNote lines={[event.text]} darkMode />
     case 'system':
       return (
         <div style={{ ...mono, color: dark.sub, textAlign: 'center' }}>

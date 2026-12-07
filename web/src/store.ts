@@ -9,6 +9,7 @@ import {
   EVENTS_URL,
   type ActivityItem,
   type Bootstrap,
+  type FlushList,
   type ServerEvent,
   type Task,
   type TaskDetail,
@@ -16,6 +17,7 @@ import {
   type TicketDetail,
   type User,
 } from './api'
+import { DEFAULT_FLUSHES_VIEW, flushesAddress, flushesQuery, flushesViewAt, type FlushesView } from './lib/memoryFlushes'
 
 export type Tab = 'board' | 'tasks' | 'activity' | 'settings'
 const TABS: Tab[] = ['board', 'tasks', 'activity', 'settings']
@@ -44,14 +46,27 @@ export interface AppState {
   notices: Notice[]
   /** Server clock minus browser clock, applied to the live timers. */
   clockOffset: number
-  /** The file names of each AI user's knowledge base, by user id; null until loaded. */
+  /** The file names of each knowledge base, by AI user id and `shared`; null until loaded. */
   knowledge: Record<string, string[]> | null
+  /** A file a link asked Settings to show open; its knowledge base's card opens it and clears this. */
+  knowledgeTarget: { base: string; name: string } | null
+  /** Not null: the page "Memory flushes" is shown in place of Settings, with these filters and this page. */
+  flushesView: FlushesView | null
+  /** The sessions of `flushesView`; null until loaded. */
+  flushes: FlushList | null
 }
 
 function tabFromHash(): Tab {
   const hash = typeof location === 'undefined' ? '' : location.hash.replace(/^#\/?/, '')
   return (TABS as string[]).includes(hash) ? (hash as Tab) : 'board'
 }
+
+/** The page "Memory flushes" when the app was opened at its address; null for any other address. */
+function flushesViewAtLoad(): FlushesView | null {
+  return typeof location === 'undefined' ? null : flushesViewAt(location.pathname, location.search)
+}
+
+const initialFlushesView = flushesViewAtLoad()
 
 let state: AppState = {
   boot: null,
@@ -61,7 +76,7 @@ let state: AppState = {
   tasks: [],
   activity: [],
   unseen: 0,
-  tab: tabFromHash(),
+  tab: initialFlushesView ? 'settings' : tabFromHash(),
   openTicketId: null,
   ticketDetail: null,
   openTaskId: null,
@@ -69,6 +84,9 @@ let state: AppState = {
   notices: [],
   clockOffset: 0,
   knowledge: null,
+  knowledgeTarget: null,
+  flushesView: initialFlushesView,
+  flushes: null,
 }
 
 const listeners = new Set<() => void>()
@@ -295,6 +313,21 @@ export const loadKnowledge = serial(async () => {
   }
 })
 
+// Not polled, like the knowledge lists: loaded when the page opens or its view changes, and when a
+// flush session starts or ends (topic `memory_flushes`).
+export const loadMemoryFlushes = serial(async () => {
+  const view = state.flushesView
+  if (view === null) return
+  try {
+    const flushes = await api.memoryFlushes(view)
+    // a list asked for a view the page no longer shows is dropped
+    if (state.flushesView && flushesQuery(state.flushesView) === flushesQuery(view)) setState({ flushes })
+    markOnline()
+  } catch (err) {
+    markOfflineIfUnreachable(err)
+  }
+})
+
 function loadAll(): void {
   void loadTickets()
   void loadTasks()
@@ -314,6 +347,7 @@ const TOPIC_LOADERS: Record<ServerEvent['topic'], Array<() => Promise<void>>> = 
   projects: [loadBoot],
   usage: [loadBoot],
   knowledge: [loadKnowledge],
+  memory_flushes: [loadBoot, loadMemoryFlushes],
 }
 
 function loadersFor(topics: Iterable<ServerEvent['topic']>): Set<() => Promise<void>> {
@@ -393,9 +427,10 @@ export function startLive(): () => void {
 
 // ---- navigation ----------------------------------------------------------------------------
 
+/** Shows a tab; it also leaves the page "Memory flushes", whose path must not stay in the address. */
 export function setTab(tab: Tab): void {
-  setState({ tab })
-  if (typeof history !== 'undefined') history.replaceState(null, '', `#${tab}`)
+  setState({ tab, flushesView: null, flushes: null })
+  if (typeof history !== 'undefined') history.replaceState(null, '', `/#${tab}`)
   // The Activity page marks its entries seen when it opens.
   if (tab === 'activity') void loadActivity()
 }
@@ -422,6 +457,27 @@ export function closeTask(): void {
   setState({ openTaskId: null, taskDetail: null })
 }
 
+/** A knowledge file's link: closes the dialogs and shows Settings with that file open in its knowledge base's card. */
+export function openKnowledgeFile(base: string, name: string): void {
+  closeTask()
+  closeTicket()
+  setTab('settings')
+  setState({ knowledgeTarget: { base, name } })
+}
+
+export function clearKnowledgeTarget(): void {
+  if (state.knowledgeTarget) setState({ knowledgeTarget: null })
+}
+
+/** Shows the page "Memory flushes" under Settings with that view (missing parts: the defaults) and loads its list. */
+export function openMemoryFlushes(view: Partial<FlushesView> = {}): void {
+  const next = { ...DEFAULT_FLUSHES_VIEW, ...view }
+  const same = state.flushesView !== null && flushesQuery(state.flushesView) === flushesQuery(next)
+  setState({ tab: 'settings', flushesView: next, flushes: same ? state.flushes : null })
+  if (typeof history !== 'undefined') history.replaceState(null, '', flushesAddress(next))
+  void loadMemoryFlushes()
+}
+
 /** "View ticket" in a task dialog: show the task's ticket instead of the task. */
 export function viewTicketOf(task: Task): void {
   if (task.ticket_id === null) return
@@ -442,8 +498,16 @@ export function applyTicketDetail(detail: TicketDetail): void {
 }
 
 function pickTicket(detail: TicketDetail): Ticket {
-  const { comments: _c, tasks: _t, session_tokens: _s, harness_tokens: _h, project_info: _p, warning: _w, ...ticket } =
-    detail
+  const {
+    comments: _c,
+    tasks: _t,
+    session_tokens: _s,
+    harness_tokens: _h,
+    memory_flush_tokens: _m,
+    project_info: _p,
+    warning: _w,
+    ...ticket
+  } = detail
   return ticket
 }
 

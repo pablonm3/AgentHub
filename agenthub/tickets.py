@@ -3,6 +3,8 @@
 An AI user has at most one open task on a ticket: assignment, mention and a child task created by
 another task's session all find that task and hand it the input, or start a task when there is none
 (AC4, AC8, AC38, AC45). A comment posted by a task that answers to a parent task is not listed in Activity.
+A comment of kind `knowledge` is AgentHub's note about a knowledge base change of one task: it is never
+part of what an AI user is given (a ticket handed over, `agenthub search`).
 """
 
 from __future__ import annotations
@@ -90,7 +92,7 @@ class Tickets:
         return {**c, "delivered_to": delivered, "started": started, "child_task": child}
 
     def detail(self, ticket_id: int) -> dict:
-        """The ticket with its comments, its tasks and their two token totals (AC46, AC47)."""
+        """The ticket with its comments, its tasks and their three token totals (AC46, AC47)."""
         row = self.get(ticket_id)
         comments = self.db.all("SELECT * FROM comments WHERE ticket_id = ? ORDER BY id", (ticket_id,))
         tasks_of_ticket = self.hub.tasks.for_ticket(ticket_id)
@@ -100,6 +102,7 @@ class Tickets:
             "tasks": tasks_of_ticket,
             "session_tokens": sum(t["session_tokens"] for t in tasks_of_ticket),
             "harness_tokens": sum(t["harness_tokens"] for t in tasks_of_ticket),
+            "memory_flush_tokens": sum(t["memory_flush_tokens"] for t in tasks_of_ticket),
             "project_info": self.hub.projects.get(row["project"]),
         }
 
@@ -278,6 +281,18 @@ class Tickets:
             self.hub.events.publish("activity", comment_id)
         return comment_id
 
+    def post_knowledge_comment(self, task: dict, body: str) -> int:
+        """AgentHub's note about a knowledge base change of the task, on its ticket and in Activity. Stored under
+        the task's AI user (`author_id` must name a user) with kind `knowledge`; handed to no task."""
+        comment_id = self.db.run(
+            "INSERT INTO comments (ticket_id, author_id, body, task_id, created_at, in_activity, kind)"
+            " VALUES (?, ?, ?, ?, ?, 1, 'knowledge')",
+            (task["ticket_id"], task["ai_user_id"], body, task["id"], now_iso()),
+        )
+        self.hub.events.publish("tickets", task["ticket_id"])
+        self.hub.events.publish("activity", comment_id)
+        return comment_id
+
     # ================================================================ inputs
     def _project_block(self, ticket: dict) -> str:
         name = ticket["project"]
@@ -301,7 +316,8 @@ class Tickets:
 
     def _comments_text(self, ticket_id: int) -> str:
         rows = self.db.all(
-            "SELECT c.body, u.name FROM comments c JOIN users u ON u.id = c.author_id WHERE c.ticket_id = ? ORDER BY c.id",
+            "SELECT c.body, u.name FROM comments c JOIN users u ON u.id = c.author_id"
+            " WHERE c.ticket_id = ? AND c.kind = 'comment' ORDER BY c.id",
             (ticket_id,),
         )
         return "\n\n".join(f"- {r['name']}: {r['body']}" for r in rows) or "none"
@@ -356,7 +372,9 @@ class Tickets:
 
     def _comment_hits(self, phrase: str, users: dict) -> list[dict]:
         hits = []
-        for c in self.db.all("SELECT * FROM comments WHERE instr(lower(body), lower(?)) > 0 ORDER BY id", (phrase,)):
+        for c in self.db.all(
+            "SELECT * FROM comments WHERE kind = 'comment' AND instr(lower(body), lower(?)) > 0 ORDER BY id", (phrase,)
+        ):
             posting = self.hub.tasks.get(c["task_id"]) if c["task_id"] else None
             hits.append(self._hit(
                 f"comment by {users.get(c['author_id'])}", c["ticket_id"], _task_ref(posting, users) if posting else None,

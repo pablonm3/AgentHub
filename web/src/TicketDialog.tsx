@@ -5,6 +5,7 @@ import DescriptionField from './DescriptionField'
 import { positionFor } from './lib/board'
 import { deliveryLine } from './lib/delivery'
 import { formatRelative, repoWebUrl } from './lib/format'
+import { knowledgeLines } from './lib/knowledgeLine'
 import {
   applyTicketDetail,
   closeTicket,
@@ -19,7 +20,21 @@ import {
   userName,
 } from './store'
 import { color, font, sectionHeading } from './theme'
-import { Avatar, Button, CloseButton, Dialog, EditableTitle, ErrorText, Markdown, Select, TaskStatusPill, Timer, TokenCounts } from './ui'
+import {
+  AgentHubBadge,
+  Avatar,
+  Button,
+  CloseButton,
+  Dialog,
+  EditableTitle,
+  ErrorText,
+  KnowledgeNote,
+  Markdown,
+  Select,
+  TaskStatusPill,
+  Timer,
+  TokenCounts,
+} from './ui'
 import { useDictation } from './voice'
 
 export default function TicketDialog() {
@@ -300,13 +315,14 @@ function CommentView({
 }) {
   const author = findUser(users, comment.author_id)
   const human = author ? author.kind === 'human' : comment.author_id === 'pablo'
+  const byAgentHub = comment.kind === 'knowledge'
   const child = comment.child_task
   return (
     <div style={{ display: 'flex', gap: 10 }}>
-      <Avatar user={author} size={30} ring="none" />
+      {byAgentHub ? <AgentHubBadge size={30} /> : <Avatar user={author} size={30} ring="none" />}
       <div style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 8px' }}>
-          <span style={{ fontWeight: 600 }}>{author?.name ?? comment.author_id}</span>
+          <span style={{ fontWeight: 600 }}>{byAgentHub ? 'AgentHub' : (author?.name ?? comment.author_id)}</span>
           <span style={{ color: color.muted, fontSize: 12 }} title={comment.created_at}>
             {formatRelative(comment.created_at, now)}
           </span>
@@ -316,7 +332,11 @@ function CommentView({
             </span>
           )}
         </div>
-        <Markdown text={comment.body} handles={handles} style={{ lineHeight: '22px' }} />
+        {byAgentHub ? (
+          <KnowledgeNote lines={knowledgeLines(comment.body)} />
+        ) : (
+          <Markdown text={comment.body} handles={handles} style={{ lineHeight: '22px' }} />
+        )}
         {human && (
           <span style={{ color: color.muted, fontSize: 12, lineHeight: '16px' }}>{deliveryLine(comment, userName)}</span>
         )}
@@ -382,7 +402,7 @@ function TasksBlock({ detail, users }: { detail: TicketDetail; users: User[] }) 
       <h3 style={sectionHeading}>Tasks</h3>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, color: color.ink2, fontSize: 13 }}>
         <span style={{ color: color.muted }}>Total</span>
-        <TokenCounts session={detail.session_tokens} harness={detail.harness_tokens} />
+        <TokenCounts session={detail.session_tokens} harness={detail.harness_tokens} memory={detail.memory_flush_tokens} />
       </div>
       {(detail.tasks ?? []).length === 0 ? (
         <p style={{ margin: 0, color: color.muted }}>No task has worked on this ticket yet.</p>
@@ -445,7 +465,7 @@ function TaskSummary({ task, user }: { task: Task; user: User | undefined }) {
         {task.parent && <span>Child of {userName(task.parent.ai_user_id)}'s task</span>}
         <span style={{ fontFamily: font.mono }}>{task.model}</span>
         <Timer task={task} />
-        <TokenCounts session={task.session_tokens} harness={task.harness_tokens} />
+        <TokenCounts session={task.session_tokens} harness={task.harness_tokens} memory={task.memory_flush_tokens} />
       </span>
     </button>
   )

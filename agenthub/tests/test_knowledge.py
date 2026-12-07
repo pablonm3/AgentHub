@@ -1,5 +1,6 @@
-"""The AI users' knowledge bases: md files in `private/knowledge/<AI user id>/`, edited through the
-Settings routes and loaded into the instructions of each task of that AI user (fake `claude`)."""
+"""The knowledge bases: md files in `private/knowledge/<AI user id>/` and in the shared `private/knowledge/shared/`,
+edited through the Settings routes and loaded into the instructions of each task of that AI user, the shared
+one into every task (fake `claude`)."""
 
 import queue
 import subprocess
@@ -10,6 +11,7 @@ import pytest
 from agenthub.tests.conftest import wait_for
 
 AI_USERS = ["data_scientist", "engineer", "devops"]
+BASES = [*AI_USERS, "shared"]
 
 # 93 characters, within the character limit, but 363 bytes in UTF-8: more than a file system holds
 LONG_NAME = "😀" * 90 + ".md"
@@ -54,10 +56,12 @@ def _task(app, user_id, message="work"):
 
 
 def test_the_list_has_every_ai_user_and_only_its_knowledge_files(app, env):
-    # Constraint: AC1 — one knowledge base per AI user, none for Pablo; a missing folder is an empty one.
+    # Constraint: AC1 — one knowledge base per AI user and the shared one last, none for Pablo; a missing folder is
+    #             an empty one.
     # Input: no knowledge/ folder; then DevOps's folder holds two md files, a .txt, a subfolder, a symlink, a dot file.
-    # Expected output: three empty lists first; then DevOps lists only the two md files, sorted without regard to case.
-    assert app.get("/api/knowledge") == {"knowledge": {u: [] for u in AI_USERS}}
+    # Expected output: four empty lists first, `shared` last; then DevOps lists only the two md files, sorted without
+    #                  regard to case.
+    assert app.get("/api/knowledge") == {"knowledge": {u: [] for u in BASES}}
     _write(env, "devops", "b_second.md", "b\n")
     _write(env, "devops", "A_first.md", "a\n")
     _write(env, "devops", "notes.txt", "not md\n")
@@ -65,9 +69,42 @@ def test_the_list_has_every_ai_user_and_only_its_knowledge_files(app, env):
     _write(env, "devops", "sub/inner.md", "nested\n")
     (_folder(env, "devops") / "link.md").symlink_to(_folder(env, "devops") / "b_second.md")
     listed = app.get("/api/knowledge")["knowledge"]
-    assert list(listed) == AI_USERS
+    assert list(listed) == BASES
     assert listed["devops"] == ["A_first.md", "b_second.md"]
-    assert listed["engineer"] == [] and listed["data_scientist"] == []
+    assert listed["engineer"] == [] and listed["data_scientist"] == [] and listed["shared"] == []
+
+
+def test_the_shared_knowledge_base_is_created_changed_and_deleted_like_an_ai_users(app, env):
+    # Constraint: AC2 — a file of `shared` is created, changed and deleted through the routes of an AI user's knowledge
+    #             base, under private/knowledge/shared/, and each change is committed and pushed.
+    # Input: POST, GET, PATCH and DELETE on /api/knowledge/shared while no knowledge/ folder exists.
+    # Expected output: the answers name `shared`; the file is listed, on the disk and on the remote after each step, gone
+    #                  after the delete; the commit subjects name the knowledge base "Shared"; nothing left uncommitted.
+    made = app.post("/api/knowledge/shared", {"name": "house.md", "content": "For everybody.\n"})
+    assert made == {"user_id": "shared", "name": "house.md", "content": "For everybody.\n"}
+    assert (_folder(env, "shared") / "house.md").read_text() == "For everybody.\n"
+    assert app.get("/api/knowledge")["knowledge"]["shared"] == ["house.md"]
+    assert app.get("/api/knowledge/shared/house.md")["content"] == "For everybody.\n"
+    assert _git(env.private_remote, "log", "-1", "--format=%s", "main") == "knowledge base of Shared: add house.md (Settings)"
+    app.patch("/api/knowledge/shared/house.md", {"content": "Changed.\n"})
+    assert _git(env.private_remote, "show", "main:knowledge/shared/house.md") == "Changed."
+    assert app.delete("/api/knowledge/shared/house.md") == {"user_id": "shared", "name": "house.md", "deleted": True}
+    assert "knowledge/shared/house.md" not in _remote_files(env)
+    assert app.get("/api/knowledge")["knowledge"]["shared"] == []
+    assert _git(env.private, "status", "--porcelain") == ""
+
+
+def test_a_refused_push_of_the_shared_knowledge_base_keeps_the_change(app, env):
+    # Constraint: AC2 — a failed push of a `shared` file is answered as for an AI user's knowledge base.
+    # Input: the remote refuses every update; a file of `shared` is created.
+    # Expected output: 200 with a warning naming "not pushed"; the file on the disk and committed locally.
+    hook = env.private_remote / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho refused by the test >&2\nexit 1\n")
+    hook.chmod(0o755)
+    made = app.post("/api/knowledge/shared", {"name": "notes.md", "content": "kept\n"})
+    assert "not pushed" in made["warning"]
+    assert (_folder(env, "shared") / "notes.md").read_text() == "kept\n"
+    assert _git(env.private, "log", "-1", "--format=%s") == "knowledge base of Shared: add notes.md (Settings)"
 
 
 def test_a_file_opens_with_its_content_as_it_is_on_the_disk(app, env):
@@ -154,6 +191,12 @@ def test_a_refused_push_keeps_the_change_and_says_why(app, env):
     ("PATCH", "/api/knowledge/devops/missing.md", {"content": "x"}, 404, "DevOps has no file named missing.md"),
     ("DELETE", "/api/knowledge/devops/missing.md", {}, 404, "DevOps has no file named missing.md"),
     ("POST", "/api/knowledge/devops", {"name": LONG_NAME, "content": "x"}, 422, "at most 255 bytes"),
+    ("POST", "/api/knowledge/shared", {"name": "notes.txt", "content": "x"}, 422, "ends in .md"),
+    ("POST", "/api/knowledge/shared", {"name": "../agents.md", "content": "x"}, 422, "without a folder part"),
+    ("POST", "/api/knowledge/shared", {"name": "a.md", "content": 5}, 422, "as text"),
+    ("GET", "/api/knowledge/shared/..%2Fagents.md", None, 422, "without a folder part"),
+    ("PATCH", "/api/knowledge/shared/missing.md", {"content": "x"}, 404, "Shared has no file named missing.md"),
+    ("DELETE", "/api/knowledge/shared/missing.md", {}, 404, "Shared has no file named missing.md"),
     ("GET", f"/api/knowledge/devops/{quote(LONG_NAME)}", None, 422, "at most 255 bytes"),
     ("PATCH", f"/api/knowledge/devops/{quote(LONG_NAME)}", {"content": "x"}, 422, "at most 255 bytes"),
 ])
@@ -263,6 +306,40 @@ def test_a_task_gets_every_file_of_its_own_knowledge_base_and_no_other(app, env)
     engineer = _instructions(env, "Engineer")[0]
     assert "## only.md\n\nmarker-engineer" in engineer
     assert "marker-devops" not in engineer
+
+
+def test_every_task_gets_the_shared_files_beside_its_own_and_no_other_ai_users(app, env):
+    # Constraint: AC3 — a task's instructions hold every file of `shared` and of its own knowledge base, and no file of
+    #             another AI user's.
+    # Input: `shared` holds one file, DevOps and the Engineer one file each; a task of each.
+    # Expected output: each holds `## shared/all.md` with the shared text after its own file; neither holds the other's text.
+    _write(env, "shared", "all.md", "\nmarker-shared\n")
+    _write(env, "devops", "ops.md", "marker-devops\n")
+    _write(env, "engineer", "eng.md", "marker-engineer\n")
+    _task(app, "devops")
+    _task(app, "engineer")
+    devops, engineer = _instructions(env, "DevOps")[0], _instructions(env, "Engineer")[0]
+    assert devops.index("## ops.md\n\nmarker-devops") < devops.index("## shared/all.md\n\nmarker-shared")
+    assert engineer.index("## eng.md\n\nmarker-engineer") < engineer.index("## shared/all.md\n\nmarker-shared")
+    assert "marker-engineer" not in devops and "marker-devops" not in engineer
+
+
+def test_every_task_is_told_to_hand_a_fact_about_another_role_over(app, env):
+    # Constraint: AC14 — every task's instructions say that a lasting fact about another role is handed to that AI user
+    #             with a task, and that an AI user never changes another AI user's knowledge base; also the shared
+    #             folder and that `learned_` names are AgentHub's.
+    # Input: a task of each AI user.
+    # Expected output: each instructions text holds those sentences and the absolute shared folder.
+    for user_id in AI_USERS:
+        _task(app, user_id)
+    shared = str(app.config.private_dir / "knowledge" / "shared")
+    for handle in ("DataScientist", "Engineer", "DevOps"):
+        system = " ".join(_instructions(env, handle)[0].split())
+        assert "You never change another AI user's knowledge base." in system
+        assert "hand it to that AI user with a task (`agenthub task create --to <AI user> \"<request>\"`)" in system
+        assert "suggest that it add the fact to its own knowledge base" in system
+        assert f"`{shared}`" in system
+        assert "Files named `learned_*.md` are written by AgentHub itself" in system
 
 
 def test_a_task_is_told_its_own_folder_and_that_it_may_add_files(app, env):

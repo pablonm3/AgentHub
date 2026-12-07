@@ -214,7 +214,12 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
         {task.model}
       </span>
       <Timer task={task} style={{ flex: '0 0 64px', color: color.ink2, fontSize: 13 }} />
-      <TokenCounts session={task.session_tokens} harness={task.harness_tokens} style={{ flex: '0 0 auto', color: color.ink2 }} />
+      <TokenCounts
+        session={task.session_tokens}
+        harness={task.harness_tokens}
+        memory={task.memory_flush_tokens}
+        style={{ flex: '0 0 auto', color: color.ink2 }}
+      />
       <span style={{ flex: '0 0 72px', display: 'flex', justifyContent: 'flex-end' }}>
         {task.status === 'running' && (
           <Button

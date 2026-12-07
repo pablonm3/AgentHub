@@ -10,6 +10,8 @@ from .db import Database
 from .events import Events
 from .ui_bridge import UIBridge
 from .knowledge import Knowledge
+from .memory_flush import MemoryFlush
+from .memory_flush_log import FlushLog
 from .private_sync import PrivateSync
 from .projects import Projects
 from .reports import Reports
@@ -37,13 +39,20 @@ class Hub:
         self.tickets = Tickets(self)
         self.children = ChildTasks(self)
         self.ui_bridge = UIBridge(self)
+        self.flush_log = FlushLog(self)
+        self.memory_flush = MemoryFlush(self)
+        # what a pull of the sync brings is known state, never a turn's knowledge change
+        self.private.on_pulled = self.knowledge.note_pulled
 
     def start(self) -> None:
         """Restart recovery (AC18): runs first, so a task whose run still works stays running."""
         self.private.prepare()
+        self.knowledge.baseline()  # what changed while the app was down is no turn's change
+        self.flush_log.close_interrupted()  # before any turn can end and start a flush
         live = self.ui_bridge.recover()
         self.tasks.recover(live)
 
     def shutdown(self) -> None:
+        self.memory_flush.shutdown()
         self.tasks.shutdown()
         self.ui_bridge.shutdown()

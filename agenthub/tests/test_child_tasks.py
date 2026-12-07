@@ -398,3 +398,31 @@ def test_new_and_open_tasks_learn_how_to_ask_another_ai_user(app, env):
     for phrase in ("agenthub task create", "agenthub task send", "Message from <AI user> (task <id>)", "gate",
                    "Pablo's ticket, comments or messages already settle", "ask Pablo", "waiting_on_child"):
         assert phrase in text, phrase
+
+
+# ---------------------------------------------------------------- what the memory flush reads of the child tasks
+def test_requests_of_lists_each_child_and_what_the_parent_asked(app, env):
+    # Constraint: AC13 — for each task a task created, the memory flush gets its AI user, its id and every request the
+    #             parent sent it, without AgentHub's note and the ticket context.
+    # Input: an Engineer task on a ticket creates a DevOps child (with the ticket) and a Data Scientist child (the same
+    #        way, no ticket for the second parent), then sends the DevOps child a second request.
+    # Expected output: two entries, oldest first, each with the AI user and the request texts only.
+    env.scenario(status="waiting_on_user")
+    ticket = app.ticket("Parent work", "needs help", assignee="engineer")
+    parent = app.hub.tasks.get(ticket["tasks"][0]["id"])
+    app.wait_task(parent["id"])
+    ops, _ = app.hub.children.create(parent, "DevOps", "check the deploy script\n\nand the logs")
+    lone = app.post("/api/tasks", {"ai_user_id": "engineer", "message": "solo", "model": "opus"})
+    app.wait_task(lone["id"])
+    ds, _ = app.hub.children.create(app.hub.tasks.get(lone["id"]), "Data Scientist", "profile the query")
+    _quiet(app)
+    app.hub.children.send(parent, ops["id"], "also the cron jobs")
+    _quiet(app)
+    assert app.hub.children.requests_of(parent["id"]) == [{
+        "task_id": ops["id"], "ai_user_id": "devops", "ai_user_name": "DevOps",
+        "requests": ["check the deploy script\n\nand the logs", "also the cron jobs"],
+    }]
+    assert app.hub.children.requests_of(lone["id"]) == [{
+        "task_id": ds["id"], "ai_user_id": "data_scientist", "ai_user_name": "Data Scientist", "requests": ["profile the query"],
+    }]
+    assert app.hub.children.requests_of(ops["id"]) == []

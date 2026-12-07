@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 BRANCH = "main"
 
@@ -16,12 +17,15 @@ class SyncResult:
     changed: bool = False
     pushed: bool = False
     error: str | None = None
+    pulled: list[str] = field(default_factory=list)  # paths a pull of this sync changed in the working tree
 
 
 class PrivateSync:
     def __init__(self, private_dir: Path):
         self.dir = private_dir
         self._lock = threading.Lock()
+        # given the paths a pull changed, before the lock is released (the knowledge bases' known state)
+        self.on_pulled: Callable[[list[str]], None] | None = None
 
     def _git(self, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -52,9 +56,12 @@ class PrivateSync:
             return SyncResult()
         with self._lock:
             try:
-                return self._sync(message)
+                result = self._sync(message)
             except (subprocess.TimeoutExpired, OSError) as e:
                 return SyncResult(error=str(e))
+            if result.pulled and self.on_pulled:
+                self.on_pulled(result.pulled)
+            return result
 
     def _sync(self, message: str) -> SyncResult:
         status = self._git("status", "--porcelain")
@@ -72,15 +79,18 @@ class PrivateSync:
             if ahead in ("", "0"):
                 return SyncResult(changed=changed)
         push = self._git("push", "-q", "origin", f"HEAD:{BRANCH}")
+        pulled: list[str] = []
         if push.returncode != 0:
+            before = self._git("rev-parse", "HEAD").stdout.strip()
             pull = self._git("pull", "-q", "--rebase", "origin", BRANCH)
             if pull.returncode != 0:
                 self._git("rebase", "--abort")
                 return SyncResult(changed=changed, error=(push.stderr or pull.stderr).strip()[-400:])
+            pulled = [p for p in self._git("diff", "--name-only", before, "HEAD").stdout.splitlines() if p]
             push = self._git("push", "-q", "origin", f"HEAD:{BRANCH}")
             if push.returncode != 0:
-                return SyncResult(changed=changed, error=push.stderr.strip()[-400:])
-        return SyncResult(changed=changed, pushed=True)
+                return SyncResult(changed=changed, error=push.stderr.strip()[-400:], pulled=pulled)
+        return SyncResult(changed=changed, pushed=True, pulled=pulled)
 
 
 def _base_env() -> dict[str, str]:

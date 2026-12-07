@@ -61,6 +61,12 @@ export const statusLook: Record<TaskStatus, StatusLook> = {
   archived: { label: 'Archived', bg: '#F1F2F5', fg: '#5A6272', dot: '#A3ACBD' },
 }
 
+/** AgentHub's lines and comments about a knowledge base change: a look no other chat line or comment uses. */
+export const knowledgeLook = {
+  light: { bar: '#7C4DDB', bg: '#F4EFFD', label: '#5A2FA6', text: '#161A22', link: '#5A2FA6' },
+  dark: { bar: '#B79BFF', bg: 'rgba(183, 155, 255, 0.10)', label: '#C9B5FF', text: '#F2F4F8', link: '#C9B5FF' },
+} as const
+
 /** A waiting task whose answer comes from another AI user's task, not from Pablo; the label names that AI user. */
 export const waitingOnAiLook: StatusLook = { label: 'Waiting on AI user', bg: '#EEE8FB', fg: '#5A2FA6', dot: '#7C4DDB' }
 

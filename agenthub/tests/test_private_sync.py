@@ -46,3 +46,27 @@ def test_a_rejected_push_is_reported_and_nothing_is_discarded(env, tmp_path):
     assert result.error and not result.pushed
     assert (env.private / "kept.md").exists()
     assert _git(env.private, "log", "-1", "--format=%s") == "try"
+
+
+def test_a_sync_that_pulls_reports_the_pulled_paths(env, tmp_path):
+    # Constraint: change 7 — a sync whose push is refused because the remote moved pulls, and reports the paths the pull
+    #             changed (to the known state of the knowledge bases); a sync that did not pull reports none.
+    # Input: another clone pushes knowledge/engineer/remote.md; then a sync with a local change; then one more sync.
+    # Expected output: the first sync pushed and reports ["knowledge/engineer/remote.md"] to its result and on_pulled;
+    #                  the second reports nothing.
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", str(env.private_remote), str(other))
+    (other / "knowledge" / "engineer").mkdir(parents=True)
+    (other / "knowledge" / "engineer" / "remote.md").write_text("x\n")
+    _git(other, "add", "-A")
+    _git(other, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "other copy")
+    _git(other, "push", "-q", "origin", "HEAD:main")
+    sync = PrivateSync(env.private)
+    heard = []
+    sync.on_pulled = heard.append
+    (env.private / "local.md").write_text("local\n")
+    result = sync.sync("local change")
+    assert result.pushed and result.pulled == ["knowledge/engineer/remote.md"] and heard == [result.pulled]
+    (env.private / "local.md").write_text("again\n")
+    again = sync.sync("another change")
+    assert again.pushed and again.pulled == [] and len(heard) == 1
