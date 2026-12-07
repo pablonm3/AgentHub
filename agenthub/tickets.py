@@ -330,6 +330,7 @@ class Tickets:
         return "\n\n".join(f"- {r['name']}: {r['body']}" for r in rows) or "none"
 
     def _ticket_input(self, template: str, ticket: dict, receiver: dict) -> str:
+        """`receiver` is the AI user getting the ticket; the creator line says so when it created the ticket itself."""
         return render(
             template,
             key=ticket_key(ticket["id"]), title=ticket["title"], description=ticket["description"] or "(no description)",
@@ -342,11 +343,11 @@ class Tickets:
         creator = self.db.user(ticket["created_by_id"])
         if creator["kind"] == "human":
             return f"The ticket was created by the human user, {creator['name']}."
-        line = f"The ticket was created by the AI user {creator['name']}"
-        if ticket["created_by_task_id"]:
-            line += f" from task {ticket['created_by_task_id']}"
-        # the creator cannot ask itself (`agenthub task create` refuses the asker), so say it is this AI user
-        return line + (": that is you, in another task." if creator["id"] == receiver["id"] else ".")
+        source = f" from task {ticket['created_by_task_id']}" if ticket["created_by_task_id"] else ""
+        if creator["id"] == receiver["id"]:
+            # an AI user cannot send itself a child task, so tell it the creator is itself
+            return f"The ticket was created by the AI user {creator['name']}{source}: that is you, in another task."
+        return f"The ticket was created by the AI user {creator['name']}{source}."
 
     def _mention_input(self, ticket: dict, comment: dict) -> str:
         return render(
