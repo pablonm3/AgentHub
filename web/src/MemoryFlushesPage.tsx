@@ -184,6 +184,7 @@ function SessionRow({ session, user }: { session: FlushSession; user: User | und
 }
 
 /** One change of a session, worded as its line on the task. */
+// same wording as handed_line / not_saved_line in agenthub/knowledge_notes.py and the regexes of lib/knowledgeLine.ts
 function EntryText({ entry }: { entry: FlushEntry }) {
   const tag = (
     <span style={{ display: 'inline-block', minWidth: 62, color: color.muted, fontFamily: font.mono, fontSize: 12 }}>{entry.what}</span>

@@ -1,6 +1,7 @@
 """The lines AgentHub writes about a knowledge base change: on the task (chat kind `knowledge`) and, as one
 comment by AgentHub, on the task's ticket. Each text is written by one function here and by nothing else;
-the UI reads the same five shapes back (`web/src/lib/knowledgeLine.ts`).
+the UI reads the same five shapes back (`web/src/lib/knowledgeLine.ts`), and `EntryText` of
+`web/src/MemoryFlushesPage.tsx` words the handed and not-saved lines a third time: change all three together.
 
 A line is stored as delivered outside any turn, so no turn sends it to an AI user, and the comment is
 inserted directly, so it is handed to no task and starts no turn.

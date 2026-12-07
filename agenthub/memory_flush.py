@@ -22,7 +22,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from .config import DEFAULT_MEMORY_FLUSH_MODEL
 from .knowledge import SHARED, is_knowledge_file, knowledge_dir, knowledge_files, name_problem, read_text
@@ -166,6 +166,9 @@ def _contradicted(value: str, own: str, private_dir: Path) -> str | None:
     return None
 
 
+DROPPED: Literal["dropped"] = "dropped"  # an entry left out because it holds a secret; the answer is not refused
+
+
 def _is_text(value: object) -> bool:
     return isinstance(value, str)
 
@@ -188,59 +191,75 @@ def checked_answer(
     out = Checked()
     seen: set[tuple[str, str]] = set()
     for i, c in enumerate(changes, 1):
-        where = f"change {i}"
-        if not isinstance(c, dict) or not all(_is_text(c.get(k)) for k in ("action", "knowledge_base", "file", "sentence")) \
-                or not all(_is_text(c.get(k, "")) for k in ("content", "contradicts")):
-            raise FlushRefused(f"{where} is not an object with the fields {', '.join(CHANGE_FIELDS)}")
-        action, base, name, sentence = c["action"], c["knowledge_base"], c["file"], c["sentence"]
-        content = c.get("content", "")
-        if action not in ("save", "remove"):
-            raise FlushRefused(f"{where} is neither a save nor a remove")
-        if base not in (own, SHARED):
-            raise FlushRefused(f"{where} names a knowledge base other than `{own}` and `{SHARED}`")
-        if name_problem(name) or not LEARNED_NAME.fullmatch(name):
-            raise FlushRefused(f"{where} names a file that is not a `learned_` file")
-        if (base, name) in seen:
-            raise FlushRefused(f"{where} names the same file as an earlier change")
-        seen.add((base, name))
-        if not sentence.strip():
-            raise FlushRefused(f"{where} has no sentence")
-        if action == "save" and not content.strip():
-            raise FlushRefused(f"{where} saves an empty file")
-        if action == "save" and len(content) > MAX_CONTENT:
-            raise FlushRefused(f"{where} is longer than {MAX_CONTENT:,} characters")
-        path = knowledge_dir(private_dir, base) / name
-        if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
-            raise FlushRefused(f"{where} names a path where something that is not a regular file is")
-        # left out, not refused
-        if holds_secret(content, sentence, name):
+        change = _checked_change(f"change {i}", c, own, private_dir, seen, holds_secret)
+        if change == DROPPED:
             out.dropped += 1
-            continue
-        if action == "remove" and not is_knowledge_file(path):
-            continue
-        if action == "save" and is_knowledge_file(path) and unstamped(content) == unstamped(read_text(path)):
-            continue  # the file already says it (AC18)
-        out.changes.append(Change(action, base, name, content, sentence, _contradicted(c.get("contradicts", ""), own, private_dir)))
-
+        elif change is not None:
+            out.changes.append(change)
     for i, r in enumerate(roles, 1):
-        where = f"fact {i} about another role"
-        if not isinstance(r, dict) or not _is_text(r.get("ai_user")) or not _is_text(r.get("sentence")):
-            raise FlushRefused(f"{where} is not an object with the fields ai_user, task_id, sentence")
-        if r["ai_user"] == own:
-            raise FlushRefused(f"{where} names this task's own AI user")
-        if r["ai_user"] not in others:
-            raise FlushRefused(f"{where} names no known AI user")
-        if not r["sentence"].strip():
-            raise FlushRefused(f"{where} has no sentence")
-        if holds_secret(r["sentence"]):
+        role = _checked_role(f"fact {i} about another role", r, own, others, children, holds_secret)
+        if role == DROPPED:
             out.dropped += 1
-            continue
-        task_id = r.get("task_id")
-        takes_it = isinstance(task_id, int) and not isinstance(task_id, bool) and any(
-            ch["task_id"] == task_id and ch["ai_user_id"] == r["ai_user"] for ch in children
-        )
-        out.other_roles.append(OtherRole(r["ai_user"], task_id if takes_it else None, r["sentence"]))
+        else:
+            out.other_roles.append(role)
     return out
+
+
+def _checked_change(
+    where: str, c: Any, own: str, private_dir: Path, seen: set[tuple[str, str]], holds_secret: Callable[..., bool]
+) -> Change | None | Literal["dropped"]:
+    """Raises FlushRefused for a broken change; DROPPED when it holds a secret; None when there is nothing to do."""
+    if not isinstance(c, dict) or not all(_is_text(c.get(k)) for k in ("action", "knowledge_base", "file", "sentence")) \
+            or not all(_is_text(c.get(k, "")) for k in ("content", "contradicts")):
+        raise FlushRefused(f"{where} is not an object with the fields {', '.join(CHANGE_FIELDS)}")
+    action, base, name, sentence = c["action"], c["knowledge_base"], c["file"], c["sentence"]
+    content = c.get("content", "")
+    if action not in ("save", "remove"):
+        raise FlushRefused(f"{where} is neither a save nor a remove")
+    if base not in (own, SHARED):
+        raise FlushRefused(f"{where} names a knowledge base other than `{own}` and `{SHARED}`")
+    if name_problem(name) or not LEARNED_NAME.fullmatch(name):
+        raise FlushRefused(f"{where} names a file that is not a `learned_` file")
+    if (base, name) in seen:
+        raise FlushRefused(f"{where} names the same file as an earlier change")
+    seen.add((base, name))
+    if not sentence.strip():
+        raise FlushRefused(f"{where} has no sentence")
+    if action == "save" and not content.strip():
+        raise FlushRefused(f"{where} saves an empty file")
+    if action == "save" and len(content) > MAX_CONTENT:
+        raise FlushRefused(f"{where} is longer than {MAX_CONTENT:,} characters")
+    path = knowledge_dir(private_dir, base) / name
+    if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise FlushRefused(f"{where} names a path where something that is not a regular file is")
+    if holds_secret(content, sentence, name):
+        return DROPPED
+    if action == "remove" and not is_knowledge_file(path):
+        return None
+    if action == "save" and is_knowledge_file(path) and unstamped(content) == unstamped(read_text(path)):
+        return None  # the file already says it (AC18)
+    return Change(action, base, name, content, sentence, _contradicted(c.get("contradicts", ""), own, private_dir))
+
+
+def _checked_role(
+    where: str, r: Any, own: str, others: list[str], children: list[dict], holds_secret: Callable[..., bool]
+) -> OtherRole | Literal["dropped"]:
+    """Raises FlushRefused for a broken fact about another role; DROPPED when it holds a secret."""
+    if not isinstance(r, dict) or not _is_text(r.get("ai_user")) or not _is_text(r.get("sentence")):
+        raise FlushRefused(f"{where} is not an object with the fields ai_user, task_id, sentence")
+    if r["ai_user"] == own:
+        raise FlushRefused(f"{where} names this task's own AI user")
+    if r["ai_user"] not in others:
+        raise FlushRefused(f"{where} names no known AI user")
+    if not r["sentence"].strip():
+        raise FlushRefused(f"{where} has no sentence")
+    if holds_secret(r["sentence"]):
+        return DROPPED
+    task_id = r.get("task_id")
+    takes_it = isinstance(task_id, int) and not isinstance(task_id, bool) and any(
+        ch["task_id"] == task_id and ch["ai_user_id"] == r["ai_user"] for ch in children
+    )
+    return OtherRole(r["ai_user"], task_id if takes_it else None, r["sentence"])
 
 
 # ================================================================ the input (pure)
@@ -418,9 +437,15 @@ class MemoryFlush:
         except FlushRefused as refused:
             self._failed(flush_id, task, f"its result was refused: {refused}")
             return
+        self._publish(flush_id, task, checked, today)
+
+    def _publish(self, flush_id: int, task: dict, checked: Checked, today: str) -> None:
+        """Apply the checked answer, then record the entries, push, announce the lines, note dropped entries, end.
+        The entries are recorded before the push so a failed push still lists them; the lines stay on the task even
+        when the push fails, and the next flush reads this chat again (spec Q3)."""
         written = self._apply(checked.changes, task["id"], today)
         names = {u["id"]: u["name"] for u in self.db.users()}
-        record.record(flush_id, _entries(written, checked.other_roles))  # before the push: a failed push still lists them
+        self.hub.flush_log.record(flush_id, _entries(written, checked.other_roles))
         push_error = None
         if written:
             files_named = ", ".join(f"{w.change.base}/{w.change.file}" for w in written)
@@ -431,10 +456,9 @@ class MemoryFlush:
         if checked.dropped:
             self.hub.tasks.add_event(task["id"], "error", DROPPED_NOTE)
         if push_error:
-            # spec Q3: the files, the lines and the comment stay; the next flush reads this chat again
             self._failed(flush_id, task, f"the files are saved in the private folder, but were not pushed: {push_error}")
             return
-        record.end(flush_id, "completed")
+        self.hub.flush_log.end(flush_id, "completed")
         self.hub.events.publish("tasks", task["id"])
 
     def _failed(self, flush_id: int, task: dict, reason: str) -> None:
