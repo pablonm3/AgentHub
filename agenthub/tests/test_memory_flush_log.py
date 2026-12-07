@@ -92,7 +92,7 @@ def _everything_flush(app, env, ticket: bool) -> tuple[int, int]:
     return task_id, child["id"]
 
 
-# ---------------------------------------------------------------- the record of a session (change 6)
+# ---------------------------------------------------------------- the record of a session
 def test_a_session_keeps_its_row_and_what_it_did(app, env):
     # Constraint: AC31 (write side) — a session's row holds its task, model, times, outcome and tokens, and one entry per
     #             thing it did, in the order of its lines on the task, with the sentence of its line.
@@ -168,7 +168,7 @@ def test_a_session_a_restart_cut_is_closed_as_failed_without_a_line(app, env):
         again.hub.shutdown()
 
 
-# ---------------------------------------------------------------- the usage figures of Settings (change 9)
+# ---------------------------------------------------------------- the usage figures of Settings
 def test_the_usage_figures_count_sessions_tokens_and_facts_added(app, env):
     # Constraint: AC30 — sessions run, their tokens (failed ones included) and facts added (files created or changed),
     #             for the last 7 days and all time; 0 without a flush, also with the switch off.
@@ -222,7 +222,7 @@ def test_no_session_no_figure(app, env):
     assert _usage(app) == {"last_7_days": ZEROS, "all_time": ZEROS} and _rows(app) == []
 
 
-# ---------------------------------------------------------------- the list behind the page (change 11)
+# ---------------------------------------------------------------- the list behind the page
 def test_an_empty_list_and_the_page_address(app):
     # Constraint: AC31 — without a session the list is empty with zero sums; the page's address serves the UI.
     # Input: a new app; GET /api/memory-flushes and GET /settings/memory-flushes.

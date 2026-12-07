@@ -49,7 +49,7 @@ def test_a_rejected_push_is_reported_and_nothing_is_discarded(env, tmp_path):
 
 
 def test_a_sync_that_pulls_reports_the_pulled_paths(env, tmp_path):
-    # Constraint: change 7 — a sync whose push is refused because the remote moved pulls, and reports the paths the pull
+    # Constraint: a sync whose push is refused because the remote moved pulls, and reports the paths the pull
     #             changed (to the known state of the knowledge bases); a sync that did not pull reports none.
     # Input: another clone pushes knowledge/engineer/remote.md; then a sync with a local change; then one more sync.
     # Expected output: the first sync pushed and reports ["knowledge/engineer/remote.md"] to its result and on_pulled;

@@ -98,9 +98,9 @@ def _quiet(app, timeout: float = 40) -> None:
         time.sleep(0.3)
 
 
-# ---------------------------------------------------------------- the launch (change 5)
+# ---------------------------------------------------------------- the launch
 def test_a_flush_session_has_no_tools_no_task_token_and_its_own_folder(app, env):
-    # Constraint: change 5 — the flush session runs with no tools, no MCP server, no skill and no task variable, in a
+    # Constraint: the flush session runs with no tools, no MCP server, no skill and no task variable, in a
     #             folder that is not the task's workspace.
     # Input: an Engineer task that becomes done after a message of Pablo.
     # Expected output: one flush call with `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`,
@@ -536,7 +536,7 @@ def test_flush_tokens_are_counted_apart_from_the_session(app, env):
 
 # ---------------------------------------------------------------- the pure parts
 def test_secret_values_finds_what_the_chat_gives_as_a_secret():
-    # Constraint: AC19 — the values the chat gives as a password, token or key, by the rule of plan change 6.
+    # Constraint: AC19 — the values the chat gives as a password, token or key, by the rule of secret_values.
     # Input: sentences with a quoted value, a value after "is", ":" and "=", and sentences that only use the words.
     # Expected output: exactly the four values; nothing from the harmless sentences.
     texts = [
