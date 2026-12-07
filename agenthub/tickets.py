@@ -31,7 +31,7 @@ STAGES = [
     {"id": "done", "name": "Done"},
 ]
 STAGE_IDS = [s["id"] for s in STAGES]
-# the only fields of a ticket an AI user's session can file: no assignee, stage, model or new project
+# the only fields an AI user's session may set when it files a ticket
 SESSION_TICKET_FIELDS = ("title", "description", "project", "labels")
 MENTION_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)")
 

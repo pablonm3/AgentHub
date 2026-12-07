@@ -555,7 +555,7 @@ describe('who created a ticket', () => {
   })
 
   it("names the AI user and its task in the dialog, the task as a button", async () => {
-    // AC14: the click itself is left to the browser step
+    // AC14: static markup has no click events, so only the button is checked
     await withFiledTicket(async () => {
       openTicket(2)
       await loadTicketDetail()

@@ -301,7 +301,7 @@ def test_a_hand_over_names_the_creator(app):
 
 
 def test_the_creator_that_receives_its_own_ticket_is_told_so(app):
-    # Constraint: change 7 — an AI user cannot ask itself, so the input says the creator is this AI user.
+    # Constraint: an AI user cannot ask itself, so the input says the creator is this AI user.
     # Input: a ticket filed by a Data Scientist task, assigned to the Data Scientist.
     # Expected output: "… from task <id>: that is you, in another task."
     task = _session_task(app)
