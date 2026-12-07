@@ -1,4 +1,4 @@
--- AgentHub database at version 2, applied by db.Database to an empty file (PRAGMA user_version 0).
+-- AgentHub database at version 3, applied by db.Database to an empty file (PRAGMA user_version 0).
 -- An older file is brought here by migrations/; a migrated file and a fresh one have the same tables.
 
 CREATE TABLE users (
@@ -17,18 +17,22 @@ CREATE TABLE settings (
 );
 
 -- project: a name registered in private/harness.yaml; NULL is "No project". Shown as AH-<id>.
+-- created_by_id: the user who created the ticket; set once by the server, never changed
+-- created_by_task_id: the task whose session created it (an AI user's ticket); NULL for Pablo's
 CREATE TABLE tickets (
-    id          INTEGER PRIMARY KEY,
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    stage       TEXT NOT NULL,
-    position    REAL NOT NULL,
-    assignee_id TEXT NOT NULL REFERENCES users(id),
-    model       TEXT NOT NULL,
-    project     TEXT,
-    labels      TEXT NOT NULL DEFAULT '[]',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    id                 INTEGER PRIMARY KEY,
+    title              TEXT NOT NULL,
+    description        TEXT NOT NULL DEFAULT '',
+    stage              TEXT NOT NULL,
+    position           REAL NOT NULL,
+    assignee_id        TEXT NOT NULL REFERENCES users(id),
+    model              TEXT NOT NULL,
+    project            TEXT,
+    labels             TEXT NOT NULL DEFAULT '[]',
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    created_by_id      TEXT NOT NULL DEFAULT 'pablo' REFERENCES users(id),
+    created_by_task_id INTEGER REFERENCES tasks(id)
 );
 
 -- task_id: the task that posted the comment (AI comments only).

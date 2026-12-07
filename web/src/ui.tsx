@@ -14,7 +14,7 @@ import type { Task, TaskLink, TaskStatus, User } from './api'
 import { formatDuration, formatTokens, taskElapsed } from './lib/format'
 import { parts } from './lib/mentions'
 import { serverNow, userName } from './store'
-import { color, dark, font, input, statusLook, waitingOnAiLook } from './theme'
+import { color, creatorLook, dark, font, input, statusLook, waitingOnAiLook } from './theme'
 
 // ---- time ----------------------------------------------------------------------------------
 
@@ -117,6 +117,34 @@ export function Avatar({
       }}
     >
       {user.initials}
+    </span>
+  )
+}
+
+/** Who created a ticket: "Human", or "AI" and the AI user's initials. A rectangle, so it does not read as an avatar. */
+export function CreatorBadge({ user }: { user: Pick<User, 'name' | 'kind' | 'initials'> | undefined }) {
+  if (!user) return null
+  const ai = user.kind === 'ai'
+  const look = creatorLook[ai ? 'ai' : 'human']
+  const label = `Created by ${user.name}`
+  return (
+    <span
+      role="img"
+      title={label}
+      aria-label={label}
+      style={{
+        padding: '1px 6px',
+        border: `1px solid ${look.line}`,
+        borderRadius: 6,
+        background: look.bg,
+        color: look.fg,
+        fontSize: 11,
+        lineHeight: '16px',
+        fontWeight: 600,
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {ai ? `AI ${user.initials}` : 'Human'}
     </span>
   )
 }

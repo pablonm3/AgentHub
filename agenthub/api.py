@@ -272,6 +272,11 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
         return {"task_id": child["id"], "created": created, "ai_user": hub.db.user(child["ai_user_id"])["name"],
                 "ticket_key": child["ticket_key"]}
 
+    @app.post("/internal/tickets")
+    def internal_ticket_create(request: Request, body: dict = Body(...)):
+        ticket = hub.tickets.create_from_task(session_task(request), body)
+        return {"id": ticket["id"], "key": ticket["key"], "title": ticket["title"]}
+
     @app.post("/internal/tasks/{task_id}/messages")
     def internal_task_message(task_id: int, request: Request, body: dict = Body(...)):
         child = hub.children.send(session_task(request), task_id, str(body.get("message") or ""))

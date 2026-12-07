@@ -13,7 +13,7 @@ import {
   userName,
 } from './store'
 import { color, font, pageTitle } from './theme'
-import { Avatar, CommentIcon, EmptyState, PlusIcon, StatusPill } from './ui'
+import { Avatar, CommentIcon, CreatorBadge, EmptyState, PlusIcon, StatusPill } from './ui'
 
 /** Move a ticket to a stage (before a card, or at the end) and save it. */
 export function moveTicket(tickets: Ticket[], id: number, stage: string, beforeId: number | null): void {
@@ -177,6 +177,7 @@ function Column({
             key={ticket.id}
             ticket={ticket}
             assignee={findUser(users, ticket.assignee_id)}
+            creator={findUser(users, ticket.created_by_id)}
             faded={fadedId === ticket.id}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = 'move'
@@ -227,6 +228,7 @@ function Column({
 function Card({
   ticket,
   assignee,
+  creator,
   faded,
   onDragStart,
   onDragEnd,
@@ -234,6 +236,7 @@ function Card({
 }: {
   ticket: Ticket
   assignee: User | undefined
+  creator: User | undefined
   faded: boolean
   onDragStart: (e: DragEvent) => void
   onDragEnd: () => void
@@ -316,7 +319,8 @@ function Card({
         {ticket.task_status && (
           <StatusPill status={ticket.task_status} small waitingOn={ticket.task_waiting_on ? userName(ticket.task_waiting_on) : undefined} />
         )}
-        <div style={{ display: 'flex', marginLeft: 'auto', paddingLeft: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', paddingLeft: 6 }}>
+          <CreatorBadge user={creator} />
           <Avatar user={assignee} size={26} />
         </div>
       </div>

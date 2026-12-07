@@ -3,7 +3,9 @@
 Inside a session, `AGENTHUB_URL` and `AGENTHUB_TASK_TOKEN` say which server and which task:
 `agenthub title "<text>"`, `agenthub search "<phrase>"`, `agenthub harness start|status|resume`, and
 `agenthub task create --to <AI user> "<request>"` / `agenthub task send <task id> "<text>"` to give work
-to another AI user as a child task of this one and to write to that child task.
+to another AI user as a child task of this one and to write to that child task, and
+`agenthub ticket create --title "<title>" --description-file <path>` to file a ticket for Pablo: it is
+assigned to him in the first stage and starts no work.
 """
 
 from __future__ import annotations
@@ -132,6 +134,22 @@ def cmd_task(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ticket(args: argparse.Namespace) -> int:
+    description = args.description
+    if args.description_file:
+        try:  # bytes, so the text reaches the server exactly as the file holds it
+            description = Path(args.description_file).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise SystemExit(f"agenthub ticket create: cannot read the description file {args.description_file}: {e}")
+    body = {"title": args.title, "description": description, "labels": args.label}
+    if args.project is not None:
+        body["project"] = args.project
+    out = _call("POST", "/internal/tickets", body)
+    print(f"{out['key']} created: \"{out['title']}\". It is assigned to Pablo in the first stage and starts no work. "
+          f"Name {out['key']} in your message.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agenthub", description="AgentHub server and the commands of an AI user's session")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -165,6 +183,16 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--file", help="read the message from this file instead of the words")
     m.add_argument("text", nargs="*", help="the message")
     m.set_defaults(fn=cmd_task)
+    s = sub.add_parser("ticket", help="create a ticket for Pablo from this task")
+    ticket_sub = s.add_subparsers(dest="action", required=True)
+    c = ticket_sub.add_parser("create", help="create a ticket: assigned to Pablo, first stage, starts no work")
+    c.add_argument("--title", required=True)
+    text = c.add_mutually_exclusive_group(required=True)
+    text.add_argument("--description", help="the description as one argument: for one plain line")
+    text.add_argument("--description-file", metavar="PATH", help="read the description from this file, kept as written")
+    c.add_argument("--project", help="a registered project; left out: no project")
+    c.add_argument("--label", action="append", default=[], help="one label; repeat the option for several")
+    c.set_defaults(fn=cmd_ticket)
     return p
 
 

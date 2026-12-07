@@ -31,6 +31,8 @@ STAGES = [
     {"id": "done", "name": "Done"},
 ]
 STAGE_IDS = [s["id"] for s in STAGES]
+# the only fields of a ticket an AI user's session can file: no assignee, stage, model or new project
+SESSION_TICKET_FIELDS = ("title", "description", "project", "labels")
 MENTION_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)")
 
 
@@ -69,6 +71,8 @@ class Tickets:
             "comment_count": self.db.value("SELECT COUNT(*) FROM comments WHERE ticket_id = ?", (row["id"],)),
             "task_status": newest["status"] if newest else None,
             "task_waiting_on": waiting_on["ai_user_id"] if waiting_on else None,
+            "created_by_id": row["created_by_id"],
+            "created_by_task_id": row["created_by_task_id"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -104,8 +108,9 @@ class Tickets:
         }
 
     # ================================================================ tickets
-    def create(self, data: dict) -> tuple[dict, str | None]:
-        """Create a ticket; a new project is registered before the ticket and its task exist (AC39, AC43)."""
+    def create(self, data: dict, creating_task: dict | None = None) -> tuple[dict, str | None]:
+        """Create a ticket; a new project is registered before the ticket and its task exist (AC39, AC43).
+        The creator is Pablo, or the AI user of `creating_task` (a row of tasks) from that task; never `data`."""
         title = str(data.get("title") or "").strip()
         if not title:
             raise HubError("a ticket needs a title", 422)
@@ -118,18 +123,36 @@ class Tickets:
         model = data.get("model") or self.db.setting("default_model")
         check_model(self.hub.config, model)
         project_name, warning = self._resolve_project(data)
+        creator_id, creator_task_id = (creating_task["ai_user_id"], creating_task["id"]) if creating_task else ("pablo", None)
         now = now_iso()
         position = (self.db.value("SELECT MAX(position) FROM tickets WHERE stage = ?", (stage,)) or 0) + 1
         ticket_id = self.db.run(
-            "INSERT INTO tickets (title, description, stage, position, assignee_id, model, project, labels, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tickets (title, description, stage, position, assignee_id, model, project, labels, created_at,"
+            " updated_at, created_by_id, created_by_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (title, str(data.get("description") or ""), stage, position, assignee["id"], model, project_name,
-             json.dumps(data.get("labels") or []), now, now),
+             json.dumps(data.get("labels") or []), now, now, creator_id, creator_task_id),
         )
         self.hub.events.publish("tickets", ticket_id)
         if assignee["kind"] == "ai":
             self.hand_over(self.get(ticket_id), assignee)
         return self.detail(ticket_id), warning
+
+    def create_from_task(self, task: dict, data: dict) -> dict:
+        """A ticket an AI user's session files: for Pablo, in the first stage, with the default model, on a
+        registered project or none. It takes no assignee, stage, model or new project, so it starts no work."""
+        refused = sorted(set(data) - set(SESSION_TICKET_FIELDS))
+        if refused:
+            raise HubError(f"a ticket created from a task takes only {', '.join(SESSION_TICKET_FIELDS)}, not "
+                           f"{', '.join(refused)}: it goes to Pablo in the first stage, and he assigns it", 422)
+        labels = data.get("labels") or []
+        if not isinstance(labels, list) or not all(isinstance(x, str) and x.strip() for x in labels):
+            raise HubError("labels: give a list of non-empty texts", 422)
+        ticket, _ = self.create(
+            {"title": data.get("title"), "description": data.get("description"), "project": data.get("project"),
+             "labels": [x.strip() for x in labels]},
+            creating_task=task,
+        )
+        return ticket
 
     def _resolve_project(self, data: dict) -> tuple[str | None, str | None]:
         """The ticket's project name and a registration warning; registers a new project first."""
@@ -189,11 +212,11 @@ class Tickets:
             task = self.hub.tasks.open_task(ticket["id"], ai["id"])
             if task is None:
                 started = self.hub.tasks.create(
-                    ai["id"], ticket["model"], self._ticket_input("ticket_assigned.md", ticket),
+                    ai["id"], ticket["model"], self._ticket_input("ticket_assigned.md", ticket, ai),
                     ticket_id=ticket["id"], origin="assignment", first_kind="notice",
                 )
                 return started, True
-            sent = self.hub.tasks.send(task["id"], self._ticket_input("ticket_handed_over.md", ticket), kind="notice")
+            sent = self.hub.tasks.send(task["id"], self._ticket_input("ticket_handed_over.md", ticket, ai), kind="notice")
             return sent, False
 
     # ================================================================ comments
@@ -306,12 +329,24 @@ class Tickets:
         )
         return "\n\n".join(f"- {r['name']}: {r['body']}" for r in rows) or "none"
 
-    def _ticket_input(self, template: str, ticket: dict) -> str:
+    def _ticket_input(self, template: str, ticket: dict, receiver: dict) -> str:
         return render(
             template,
             key=ticket_key(ticket["id"]), title=ticket["title"], description=ticket["description"] or "(no description)",
             comments=self._comments_text(ticket["id"]), project_block=self._project_block(ticket),
+            created_by=self._created_by_line(ticket, receiver),
         )
+
+    def _created_by_line(self, ticket: dict, receiver: dict) -> str:
+        """Who created the ticket, as the input that gives an AI user the whole ticket says it (AC20, AC21)."""
+        creator = self.db.user(ticket["created_by_id"])
+        if creator["kind"] == "human":
+            return f"The ticket was created by the human user, {creator['name']}."
+        line = f"The ticket was created by the AI user {creator['name']}"
+        if ticket["created_by_task_id"]:
+            line += f" from task {ticket['created_by_task_id']}"
+        # the creator cannot ask itself (`agenthub task create` refuses the asker), so say it is this AI user
+        return line + (": that is you, in another task." if creator["id"] == receiver["id"] else ".")
 
     def _mention_input(self, ticket: dict, comment: dict) -> str:
         return render(

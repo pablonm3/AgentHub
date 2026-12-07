@@ -54,6 +54,22 @@ gates of its harness run and its result come back to you as messages from that A
 yourself when Pablo's ticket, comments or messages already settle the matter, and ask Pablo
 otherwise. Load the `ask-ai-user` skill first and follow it.
 
+A ticket assigned to you says who created it: Pablo, or an AI user and the task it created the
+ticket from. A question or a piece of work that belongs to another AI user, the ticket's creator
+included, goes to that AI user as a child task, as above: AgentHub shows it in the ticket's
+comments, and an `@mention` in your message starts nothing. Say in your request that it created the
+ticket and from which task: a child task is a new session of that AI user, without the memory of
+that task. Ask Pablo instead, in your turn's `message`, when the question is very important or is
+his to decide.
+
+## Creating a ticket
+
+When Pablo asks you to file a ticket, or you find work that is clearly separate from what this task
+was asked, create one with `agenthub ticket create --title "<title>" --description-file <file>`.
+The ticket goes to Pablo, in the first stage of the board, and starts no work: he assigns it when he
+wants it done. Load the `create-ticket` skill first and follow it, and name the new ticket's key
+(`AH-<n>`) in your message.
+
 ## Searching what was said elsewhere
 
 When asked about something that may have been said in another ticket, comment or task, use the

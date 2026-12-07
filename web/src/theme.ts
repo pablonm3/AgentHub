@@ -64,6 +64,12 @@ export const statusLook: Record<TaskStatus, StatusLook> = {
 /** A waiting task whose answer comes from another AI user's task, not from Pablo; the label names that AI user. */
 export const waitingOnAiLook: StatusLook = { label: 'Waiting on AI user', bg: '#EEE8FB', fg: '#5A2FA6', dot: '#7C4DDB' }
 
+/** The chip that says who created a ticket: grey outline for a human, the AI users' purple for an AI user. */
+export const creatorLook = {
+  human: { bg: 'transparent', fg: color.muted, line: color.line },
+  ai: { bg: '#EEE8FB', fg: '#5A2FA6', line: '#EEE8FB' },
+} as const
+
 export const sectionHeading = {
   margin: 0,
   fontSize: 12,
