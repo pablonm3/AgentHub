@@ -28,6 +28,7 @@ LOCAL_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
 LOCAL_ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$")
 MUTATIONS = ("POST", "PATCH", "PUT", "DELETE")
 SSE_KEEPALIVE_S = 15
+SETTING_KEYS = ("default_model", "memory_flush", "memory_flush_model")  # what PATCH /api/settings takes
 
 
 def _error(message: str, status: int, **extra: Any) -> JSONResponse:
@@ -84,13 +85,22 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
         return _error("invalid request: " + "; ".join(str(err.get("msg")) for err in e.errors()), 422)
 
     # ------------------------------------------------------------ bootstrap, settings, users
+    def settings_view() -> dict:
+        """The settings and the memory flush's usage figures, which are shown also when the flush is off."""
+        return {
+            "default_model": hub.db.setting("default_model"),
+            "memory_flush": hub.db.setting("memory_flush") == "on",
+            "memory_flush_model": hub.db.setting("memory_flush_model"),
+            "memory_flush_usage": hub.flush_log.usage(),
+        }
+
     @app.get("/api/bootstrap")
     def bootstrap():
         return {
             "users": hub.db.users(),
             "stages": STAGES,
             "models": config.models,
-            "default_model": hub.db.setting("default_model"),
+            **settings_view(),
             "projects": hub.projects.list_projects(),
             "login": hub.sessions.login_status(),
             "github": hub.projects.github_status(),
@@ -100,15 +110,24 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
 
     @app.get("/api/settings")
     def get_settings():
-        return {"default_model": hub.db.setting("default_model")}
+        return settings_view()
 
     @app.patch("/api/settings")
     def patch_settings(body: dict = Body(...)):
-        model = body.get("default_model")
-        check_model(config, model)
-        hub.db.set_setting("default_model", model)
+        """Any of the three settings; every one is checked before any is stored."""
+        present = [k for k in SETTING_KEYS if k in body]
+        if not present:
+            raise HubError(f"send at least one of {', '.join(SETTING_KEYS)}", 422)
+        for key in ("default_model", "memory_flush_model"):
+            if key in body:
+                check_model(config, body[key])
+        if "memory_flush" in body and not isinstance(body["memory_flush"], bool):
+            raise HubError("memory_flush is true or false", 422)
+        for key in present:
+            value = body[key]
+            hub.db.set_setting(key, ("on" if value else "off") if key == "memory_flush" else value)
         hub.events.publish("settings")
-        return {"default_model": model}
+        return settings_view()
 
     @app.get("/api/login")
     def login():
@@ -214,6 +233,11 @@ def create_app(config: Config | None = None, start: bool = True) -> FastAPI:
     def archive_task(task_id: int):
         hub.tasks.archive(task_id)
         return hub.tasks.view(task_id, with_events=True)
+
+    # ------------------------------------------------------------ memory flushes (the page "Memory flushes")
+    @app.get("/api/memory-flushes")
+    def memory_flushes(page: int = 1, last_7_days: bool = False, changed: bool = False):
+        return hub.flush_log.sessions(page, last_7_days, changed)
 
     # ------------------------------------------------------------ activity
     @app.get("/api/activity")

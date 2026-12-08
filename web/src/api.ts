@@ -1,6 +1,8 @@
 // Types and fetch helpers for the AgentHub HTTP API. URLs are relative, so the built UI works
 // on whatever port the server listens on.
 
+import { flushesQuery, type FlushesView } from './lib/memoryFlushes'
+
 export type UserKind = 'human' | 'ai'
 
 export interface User {
@@ -86,6 +88,8 @@ export interface Task {
   running_since: number | null
   session_tokens: number
   harness_tokens: number
+  /** Tokens of the memory flush sessions that ran after the task became done. */
+  memory_flush_tokens: number
   harness_runs: HarnessRun[]
   /** The task that created this one; null when Pablo or AgentHub started it. */
   parent: TaskLink | null
@@ -96,8 +100,18 @@ export interface Task {
   updated_at: string
 }
 
-/** `ai_user`: a message from another AI user's task (`from_task`), never Pablo's. */
-export type ChatEventKind = 'user' | 'notice' | 'ai_user' | 'assistant' | 'tool' | 'reply' | 'system' | 'error'
+/** `ai_user`: a message from another AI user's task (`from_task`), never Pablo's.
+ *  `knowledge`: AgentHub's line about a knowledge base change (the memory flush, or the AI user's own turn). */
+export type ChatEventKind =
+  | 'user'
+  | 'notice'
+  | 'ai_user'
+  | 'assistant'
+  | 'tool'
+  | 'reply'
+  | 'system'
+  | 'error'
+  | 'knowledge'
 
 export interface ChatEvent {
   id: number
@@ -127,6 +141,9 @@ export interface Comment {
   child_task: TaskLink | null
   /** 0 for a comment of a task that answered to another task when it was posted. */
   in_activity: number
+  /** `knowledge`: written by AgentHub about a knowledge base change of the task in `task_id`; `author_id`
+   *  then holds that task's AI user. */
+  kind: 'comment' | 'knowledge'
 }
 
 export interface Ticket {
@@ -153,6 +170,7 @@ export interface TicketDetail extends Ticket {
   tasks: Task[]
   session_tokens: number
   harness_tokens: number
+  memory_flush_tokens: number
   project_info: Project | null
   warning?: string
 }
@@ -169,11 +187,37 @@ export interface UsageFigure {
   read_at: string
 }
 
+/** What the memory flush used in one period: sessions run, their tokens, files they created or changed. */
+export interface FlushUsageRow {
+  sessions: number
+  tokens: number
+  facts_added: number
+}
+
+export interface FlushUsage {
+  last_7_days: FlushUsageRow
+  all_time: FlushUsageRow
+}
+
+/** The settings `GET /api/settings` answers; the bootstrap carries the same fields. */
+export interface Settings {
+  default_model: string
+  /** The switch: a task that becomes done runs a memory flush session. */
+  memory_flush: boolean
+  memory_flush_model: string
+  memory_flush_usage: FlushUsage
+}
+
+export type SettingsPatch = Partial<Pick<Settings, 'default_model' | 'memory_flush' | 'memory_flush_model'>>
+
 export interface Bootstrap {
   users: User[]
   stages: Stage[]
   models: string[]
   default_model: string
+  memory_flush: boolean
+  memory_flush_model: string
+  memory_flush_usage: FlushUsage
   projects: Project[]
   login: Login
   github: GithubStatus
@@ -219,8 +263,48 @@ export type NewTicket =
 
 export type TaskFilter = TaskStatus | 'all'
 
-/** One file of an AI user's knowledge base, as read from the private folder or as just written to it. */
+/** One thing a memory flush session did: a file it created, changed or removed, or a fact about another role. */
+export interface FlushEntry {
+  what: 'created' | 'changed' | 'removed' | 'handed' | 'not_saved'
+  /** The knowledge base and the file of a `created`, `changed` or `removed` entry. */
+  knowledge_base: string | null
+  file: string | null
+  /** The AI user a `handed` or `not_saved` fact concerns. */
+  ai_user_id: string | null
+  /** The task that took a `handed` fact. */
+  child_task_id: number | null
+  sentence: string
+}
+
+/** One memory flush session, as the page "Memory flushes" lists it. */
+export interface FlushSession {
+  id: number
+  /** Epoch milliseconds. */
+  started_at: number
+  /** Null while it runs, and for a session a restart cut. */
+  duration_ms: number | null
+  outcome: 'completed' | 'failed' | 'running'
+  /** Why it failed. */
+  error: string | null
+  /** The model the session ran on. */
+  model: string
+  tokens: number
+  task: TaskLink
+  ticket: { id: number; key: string; title: string } | null
+  entries: FlushEntry[]
+}
+
+/** One page of flush sessions under the filters, and the sums over every session under them. */
+export interface FlushList {
+  sessions: FlushSession[]
+  page: number
+  page_size: number
+  summary: FlushUsageRow
+}
+
+/** One file of a knowledge base (an AI user's or `shared`), as read from the private folder or as just written to it. */
 export interface KnowledgeFile {
+  /** The knowledge base: an AI user's id, or `shared`. */
   user_id: string
   name: string
   content: string
@@ -339,11 +423,13 @@ export const api = {
   activitySeen: () => post<{ unseen: number }>('/api/activity/seen', {}),
 
   updateUser: (id: string, prompt: string) => patch<User>(`/api/users/${encodeURIComponent(id)}`, { prompt }),
-  settings: () => get<{ default_model: string }>('/api/settings'),
-  updateSettings: (default_model: string) => patch<{ default_model: string }>('/api/settings', { default_model }),
+  settings: () => get<Settings>('/api/settings'),
+  /** Any of the three settings; answers every setting as stored. */
+  updateSettings: (body: SettingsPatch) => patch<Settings>('/api/settings', body),
+  memoryFlushes: (view: FlushesView) => get<FlushList>(`/api/memory-flushes${flushesQuery(view)}`),
   login: () => get<Login>('/api/login'),
 
-  /** The file names of every AI user's knowledge base, by user id. */
+  /** The file names of every knowledge base, by AI user id, and `shared` last. */
   knowledge: () => get<{ knowledge: Record<string, string[]> }>('/api/knowledge'),
   knowledgeFile: (userId: string, name: string) => get<KnowledgeFile>(knowledgeUrl(userId, name)),
   createKnowledgeFile: (userId: string, name: string, content: string) =>
@@ -354,7 +440,7 @@ export const api = {
 }
 
 export interface ServerEvent {
-  topic: 'tickets' | 'tasks' | 'activity' | 'settings' | 'users' | 'projects' | 'usage' | 'knowledge'
+  topic: 'tickets' | 'tasks' | 'activity' | 'settings' | 'users' | 'projects' | 'usage' | 'knowledge' | 'memory_flushes'
   id?: number
 }
 

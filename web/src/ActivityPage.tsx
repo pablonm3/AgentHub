@@ -3,6 +3,7 @@ import { api, type ActivityItem, type Comment } from './api'
 import CommentBox from './CommentBox'
 import { deliveryLine } from './lib/delivery'
 import { formatRelative } from './lib/format'
+import { knowledgeLines } from './lib/knowledgeLine'
 import {
   findUser,
   markSeen,
@@ -14,7 +15,7 @@ import {
   userName,
 } from './store'
 import { color, font, pageTitle } from './theme'
-import { Avatar, Button, EmptyState, Markdown } from './ui'
+import { AgentHubBadge, Avatar, Button, EmptyState, KnowledgeNote, Markdown } from './ui'
 
 /** The comments AI users posted on tickets, newest first, each with a reply box. */
 export default function ActivityPage() {
@@ -58,7 +59,9 @@ export default function ActivityPage() {
         <EmptyState>No AI comments yet.</EmptyState>
       )}
       {activity.map((item) => {
+        // the AI user whose task gets a reply; AgentHub's own comment is stored under that task's AI user
         const author = findUser(boot.users, item.ai_user_id) ?? findUser(boot.users, item.comment.author_id)
+        const byAgentHub = item.comment.kind === 'knowledge'
         const replies = sent[item.comment.id] ?? []
         return (
           <article
@@ -74,8 +77,8 @@ export default function ActivityPage() {
             }}
           >
             <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px' }}>
-              <Avatar user={author} size={30} ring="none" />
-              <span style={{ fontWeight: 600 }}>{author?.name ?? item.ai_user_id}</span>
+              {byAgentHub ? <AgentHubBadge size={30} /> : <Avatar user={author} size={30} ring="none" />}
+              <span style={{ fontWeight: 600 }}>{byAgentHub ? 'AgentHub' : (author?.name ?? item.ai_user_id)}</span>
               <span style={{ color: color.muted, fontSize: 13 }}>on</span>
               <button
                 type="button"
@@ -101,7 +104,11 @@ export default function ActivityPage() {
                 {formatRelative(item.comment.created_at, now)}
               </span>
             </header>
-            <Markdown text={item.comment.body} handles={handles} style={{ lineHeight: '22px' }} />
+            {byAgentHub ? (
+              <KnowledgeNote lines={knowledgeLines(item.comment.body)} />
+            ) : (
+              <Markdown text={item.comment.body} handles={handles} style={{ lineHeight: '22px' }} />
+            )}
             {item.task_id !== null && (
               <div>
                 <Button kind="ghost" compact onClick={() => openTask(item.task_id as number)} style={{ color: color.accentInk, paddingLeft: 0 }}>

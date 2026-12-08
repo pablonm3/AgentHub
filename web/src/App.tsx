@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import ActivityPage from './ActivityPage'
 import Board from './Board'
+import MemoryFlushesPage from './MemoryFlushesPage'
 import SettingsPage from './SettingsPage'
 import TaskDialog from './TaskDialog'
 import TasksPage from './TasksPage'
@@ -113,11 +114,15 @@ export default function App() {
       )}
 
       {s.boot ? (
-        <ErrorBoundary key={s.tab} fallback={(error, reset) => <ViewError error={error} onRetry={reset} />}>
+        <ErrorBoundary
+          key={s.tab === 'settings' && s.flushesView ? 'memory-flushes' : s.tab}
+          fallback={(error, reset) => <ViewError error={error} onRetry={reset} />}
+        >
           {s.tab === 'board' && <Board />}
           {s.tab === 'tasks' && <TasksPage />}
           {s.tab === 'activity' && <ActivityPage />}
-          {s.tab === 'settings' && <SettingsPage />}
+          {/* the page "Memory flushes" lies under Settings: the Settings button stays marked */}
+          {s.tab === 'settings' && (s.flushesView ? <MemoryFlushesPage /> : <SettingsPage />)}
         </ErrorBoundary>
       ) : (
         <main style={{ flex: '1 1 auto', display: 'grid', placeItems: 'center', padding: 40 }}>

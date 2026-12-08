@@ -6,6 +6,9 @@
   text, a tool call when a command runs, and a `result` with `structured_output` and a `modelUsage`
   whose total grows per session — and keeps every prompt of a session in
   `$AGENTHUB_FAKE_DIR/sessions/<id>.json`, so a reply can say how many messages the session has seen.
+- `claude -p … --json-schema …` whose schema asks for `changes` (a memory flush session): answered from
+  the scenario key `flush` alone, before the turn scenario is read, so it never consumes an entry of
+  `turns`; logged to `flush_calls.jsonl`, not `calls.jsonl`.
 - `claude -p …` without `--json-schema` (a step of a harness run): handed to the harness's own fake.
 
 Scenario: `$AGENTHUB_FAKE_DIR/scenario.json`, read on every call. Top-level keys apply to every turn;
@@ -21,7 +24,15 @@ for that AI user's calls only; a `turns` list inside it has its own counter (`sc
   session_gone          a call with --resume finds no session: stderr message, exit 1
   no_structured_output  the result carries no structured_output
   rate_limit_info       an object emitted as a `rate_limit_event` right after `init` (the account's limits)
-Every call is appended to `$AGENTHUB_FAKE_DIR/calls.jsonl` (argv, cwd, selected environment).
+  flush                 what every memory flush session answers (an object; default: nothing to save):
+                          changes, other_roles   the structured output's two lists (default [])
+                          error                  the session fails with this text
+                          rate_limited           the session fails on the account's usage limit
+                          sleep                  seconds to wait before answering
+                          no_structured_output   the result carries no structured_output
+                          report                 the session's tokens (default 40)
+Every turn is appended to `$AGENTHUB_FAKE_DIR/calls.jsonl`, every flush session to `flush_calls.jsonl`
+(argv, cwd, selected environment).
 """
 
 import json
@@ -35,6 +46,7 @@ from pathlib import Path
 HARNESS_FAKE = Path(__file__).resolve().parents[2] / "harness" / "tests" / "fake_claude.py"
 LOGGED_ENV = ("AGENTHUB_TASK_ID", "AGENTHUB_AI_USER", "AGENTHUB_URL", "AGENTHUB_REPORTS_DIR", "HARNESS_PROTECTED_PATHS",
               "OTEL_RESOURCE_ATTRIBUTES", "HARNESS_ROOT", "HARNESS_PRIVATE_ROOT", "HARNESS_DATA_ROOT")
+FLUSH_LOGGED_ENV = (*LOGGED_ENV, "AGENTHUB_TASK_TOKEN")  # a flush session must have none of the task's variables
 
 
 def fake_dir() -> Path:
@@ -73,6 +85,51 @@ def emit(ev: dict) -> None:
     print(json.dumps(ev), flush=True)
 
 
+def is_flush(argv: list[str]) -> bool:
+    try:
+        schema = json.loads(arg(argv, "--json-schema") or "{}")
+    except json.JSONDecodeError:
+        return False
+    return "changes" in (schema.get("properties") or {})
+
+
+def flush(argv: list[str]) -> int:
+    """A memory flush session: the scenario key `flush` says what it answers."""
+    d = fake_dir()
+    top = scenario_peek()
+    sc = top.get("flush") or {}
+    with open(d / "flush_calls.jsonl", "a") as log:
+        log.write(json.dumps({"argv": argv, "cwd": os.getcwd(),
+                              "env": {k: os.environ[k] for k in FLUSH_LOGGED_ENV if k in os.environ}}) + "\n")
+    if top.get("not_logged_in"):
+        emit({"type": "result", "subtype": "error", "is_error": True, "result": "Not logged in · Please run /login"})
+        return 1
+    session = str(uuid.uuid4())
+    model = arg(argv, "--model") or "opus"
+    emit({"type": "system", "subtype": "init", "session_id": session, "model": model})
+    if sc.get("sleep"):
+        time.sleep(float(sc["sleep"]))
+    total = int(sc.get("report", 40))
+    usage = {f"claude-{model}": {"inputTokens": total // 2, "outputTokens": total - total // 2,
+                                 "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+    if sc.get("rate_limited"):
+        emit({"type": "rate_limit_event", "session_id": session,
+              "rate_limit_info": {"status": "rejected", "resetsAt": int(time.time()) + 3600}})
+        emit({"type": "result", "subtype": "error", "is_error": True, "session_id": session, "api_error_status": 429,
+              "result": "usage limit reached", "modelUsage": usage})
+        return 1
+    if sc.get("error"):
+        emit({"type": "result", "subtype": "error", "is_error": True, "session_id": session, "result": str(sc["error"]),
+              "modelUsage": usage})
+        return 1
+    result = {"type": "result", "subtype": "success", "is_error": False, "session_id": session, "result": "",
+              "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.001, "modelUsage": usage}
+    if not sc.get("no_structured_output"):
+        result["structured_output"] = {"changes": sc.get("changes") or [], "other_roles": sc.get("other_roles") or []}
+    emit(result)
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if argv[:2] == ["auth", "status"]:
@@ -85,6 +142,8 @@ def main() -> int:
         return 0
     if "-p" in argv and "--json-schema" not in argv:
         os.execv(sys.executable, [sys.executable, str(HARNESS_FAKE), *argv])
+    if is_flush(argv):
+        return flush(argv)
     d = fake_dir()
     sc = scenario(d)
     with open(d / "calls.jsonl", "a") as log:

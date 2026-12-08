@@ -1,10 +1,10 @@
-// The "Knowledge bases" section of Settings: the md files of each AI user's knowledge base in the
-// private folder, and an editor for one open file per AI user. The server checks every name, so its
-// refusal message is what Pablo reads.
+// The "Knowledge bases" section of Settings: the md files of each AI user's knowledge base and of the
+// shared one in the private folder, and an editor for one open file per knowledge base. The server
+// checks every name, so its refusal message is what Pablo reads.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, errorMessage, type KnowledgeDeletion, type KnowledgeFile, type User } from './api'
-import { loadKnowledge, useAppState } from './store'
+import { clearKnowledgeTarget, loadKnowledge, useAppState } from './store'
 import { color, font, input, sectionHeading, textarea } from './theme'
 import { Avatar, Button, Card, FieldLabel } from './ui'
 
@@ -22,7 +22,16 @@ function noteOf(result: { warning?: string }, done: string): Note {
 
 const mutedLine = { margin: 0, color: color.muted, fontSize: 13 } as const
 
-export default function KnowledgeBases({ users }: { users: User[] }) {
+/** A knowledge base: an AI user's (`user` set) or the shared one, by its id in the API. */
+export interface KnowledgeBaseRef {
+  id: string
+  name: string
+  user?: User
+}
+
+export const SHARED_BASE: KnowledgeBaseRef = { id: 'shared', name: 'Shared' }
+
+export default function KnowledgeBases({ bases }: { bases: KnowledgeBaseRef[] }) {
   const { knowledge } = useAppState()
   useEffect(() => {
     void loadKnowledge()
@@ -32,11 +41,12 @@ export default function KnowledgeBases({ users }: { users: User[] }) {
     <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <h2 style={sectionHeading}>Knowledge bases</h2>
       <p style={mutedLine}>
-        Markdown files loaded into each AI user's instructions when one of its tasks starts; the AI user may add files.
-        Stored in the private folder; every change here is committed and pushed.
+        Markdown files loaded into each AI user's instructions when one of its tasks starts, the shared ones into
+        every task; the AI users may add files, and the memory flush writes the files named learned_*.md. Stored in
+        the private folder; every change here is committed and pushed.
       </p>
-      {users.map((u) => (
-        <KnowledgeCard key={u.id} user={u} names={knowledge ? (knowledge[u.id] ?? []) : null} />
+      {bases.map((b) => (
+        <KnowledgeCard key={b.id} base={b} names={knowledge ? (knowledge[b.id] ?? []) : null} />
       ))}
     </section>
   )
@@ -54,7 +64,9 @@ type BusyAction = 'create' | 'save' | 'delete'
 
 const BUSY_LABEL: Record<BusyAction, string> = { create: 'Creating…', save: 'Saving…', delete: 'Deleting…' }
 
-function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) {
+function KnowledgeCard({ base, names }: { base: KnowledgeBaseRef; names: string[] | null }) {
+  const { knowledgeTarget } = useAppState()
+  const card = useRef<HTMLDivElement>(null)
   const [opened, setOpened] = useState<Opened>(null)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
@@ -76,19 +88,38 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
     if (!mayDropDraft()) return
     try {
       // read on every click, the open file included: a session or a pull may have changed it since
-      replaceEditor({ kind: 'file', file: await api.knowledgeFile(user.id, name) })
+      replaceEditor({ kind: 'file', file: await api.knowledgeFile(base.id, name) })
     } catch (err) {
+      // a file deleted since the link was written: the server's message says so
       replaceEditor(null, { ok: false, text: errorMessage(err) })
     }
   }
 
+  // a knowledge file's link (a line on a task, AgentHub's comment, the page "Memory flushes") names this card
+  useEffect(() => {
+    if (!knowledgeTarget || knowledgeTarget.base !== base.id) return
+    clearKnowledgeTarget()
+    card.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    void open(knowledgeTarget.name)
+    // `open` is a new function on every render; the target alone decides when this runs
+  }, [knowledgeTarget, base.id])
+
   return (
     <Card>
-      <div role="group" aria-label={`Knowledge base of ${user.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600 }}>
-          <Avatar user={user} size={26} ring="none" />
-          {user.name}
-          <span style={{ color: color.muted, fontWeight: 400, fontFamily: font.mono, fontSize: 12 }}>@{user.handle}</span>
+      <div
+        ref={card}
+        role="group"
+        aria-label={`Knowledge base of ${base.name}`}
+        style={{ display: 'flex', flexDirection: 'column', gap: 10, scrollMarginTop: 16 }}
+      >
+        <h3 style={{ margin: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600 }}>
+          {base.user && <Avatar user={base.user} size={26} ring="none" />}
+          {base.name}
+          {base.user ? (
+            <span style={{ color: color.muted, fontWeight: 400, fontFamily: font.mono, fontSize: 12 }}>@{base.user.handle}</span>
+          ) : (
+            <span style={{ color: color.muted, fontWeight: 400, fontSize: 13 }}>Loaded into every task of every AI user.</span>
+          )}
         </h3>
         {names === null ? (
           <p style={mutedLine}>Loading…</p>
@@ -121,7 +152,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
         {opened !== null && (
           <KnowledgeFileEditor
             key={editorKey(opened, editorGeneration)}
-            user={user}
+            base={base}
             file={opened.kind === 'file' ? opened.file : null}
             note={note}
             onNote={setNote}
@@ -137,7 +168,7 @@ function KnowledgeCard({ user, names }: { user: User; names: string[] | null }) 
 }
 
 export function KnowledgeFileEditor({
-  user,
+  base,
   file,
   note,
   onNote,
@@ -145,7 +176,7 @@ export function KnowledgeFileEditor({
   onWritten,
   onClose,
 }: {
-  user: User
+  base: KnowledgeBaseRef
   /** The open file; null while creating a new one. */
   file: KnowledgeFile | null
   note: Note | null
@@ -177,18 +208,18 @@ export function KnowledgeFileEditor({
   }
 
   const create = () =>
-    write('create', () => api.createKnowledgeFile(user.id, name.trim(), draft), `Created. ${REACHES_NEW_TASKS}`)
+    write('create', () => api.createKnowledgeFile(base.id, name.trim(), draft), `Created. ${REACHES_NEW_TASKS}`)
 
   const save = (current: KnowledgeFile) =>
-    write('save', () => api.saveKnowledgeFile(user.id, current.name, draft), `Saved. ${REACHES_NEW_TASKS}`)
+    write('save', () => api.saveKnowledgeFile(base.id, current.name, draft), `Saved. ${REACHES_NEW_TASKS}`)
 
   const remove = (current: KnowledgeFile) => {
-    if (!window.confirm(`Delete ${current.name} from the knowledge base of ${user.name}?`)) return
-    void write('delete', () => api.deleteKnowledgeFile(user.id, current.name), 'Deleted. Tasks already started keep it.')
+    if (!window.confirm(`Delete ${current.name} from the knowledge base of ${base.name}?`)) return
+    void write('delete', () => api.deleteKnowledgeFile(base.id, current.name), 'Deleted. Tasks already started keep it.')
   }
 
-  const nameId = `knowledge-${user.id}-name`
-  const contentId = `knowledge-${user.id}-content`
+  const nameId = `knowledge-${base.id}-name`
+  const contentId = `knowledge-${base.id}-content`
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: `1px solid ${color.line}` }}>
       {file ? (

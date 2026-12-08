@@ -12,9 +12,10 @@ import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Task, TaskLink, TaskStatus, User } from './api'
 import { formatDuration, formatTokens, taskElapsed } from './lib/format'
+import { parseKnowledgeLine } from './lib/knowledgeLine'
 import { parts } from './lib/mentions'
-import { serverNow, userName } from './store'
-import { color, dark, font, input, statusLook, waitingOnAiLook } from './theme'
+import { openKnowledgeFile, openTask, serverNow, userName } from './store'
+import { color, dark, font, input, knowledgeLook, statusLook, waitingOnAiLook } from './theme'
 
 // ---- time ----------------------------------------------------------------------------------
 
@@ -44,15 +45,18 @@ export function Timer({ task, style }: { task: Pick<Task, 'status' | 'running_ms
   )
 }
 
-/** The two token counts of a task or a ticket, labelled "session" and "harness". */
+/** The three token counts of a task or a ticket, labelled "session", "harness" and "memory". */
 export function TokenCounts({
   session,
   harness,
+  memory,
   darkMode = false,
   style,
 }: {
   session: number
   harness: number
+  /** The memory flush sessions' tokens, shown also when 0. */
+  memory: number
   darkMode?: boolean
   style?: CSSProperties
 }) {
@@ -75,7 +79,97 @@ export function TokenCounts({
       <span title="Tokens of the harness runs the task started">
         {formatTokens(harness)} <span style={label}>harness</span>
       </span>
+      <span title="Tokens of the memory flush sessions that ran when the task became done">
+        {formatTokens(memory)} <span style={label}>memory</span>
+      </span>
     </span>
+  )
+}
+
+// ---- knowledge base changes ----------------------------------------------------------------
+
+const linkButton = (darkMode: boolean): CSSProperties => ({
+  display: 'inline',
+  padding: 0,
+  border: 0,
+  background: 'transparent',
+  color: darkMode ? knowledgeLook.dark.link : knowledgeLook.light.link,
+  font: 'inherit',
+  fontWeight: 600,
+  textDecoration: 'underline',
+  textUnderlineOffset: 2,
+  cursor: 'pointer',
+  overflowWrap: 'anywhere',
+})
+
+/** `<base>/<file>` as a button that shows Settings with that knowledge file open. */
+export function KnowledgeFileLink({ base, name, darkMode = false }: { base: string; name: string; darkMode?: boolean }) {
+  return (
+    <button
+      type="button"
+      title="Open the file in Settings"
+      onClick={() => openKnowledgeFile(base, name)}
+      style={{ ...linkButton(darkMode), fontFamily: font.mono, fontSize: '0.95em' }}
+    >
+      {`${base}/${name}`}
+    </button>
+  )
+}
+
+/** "task <id>" as a button that opens that task. */
+export function TaskLinkButton({ taskId, darkMode = false }: { taskId: number; darkMode?: boolean }) {
+  return (
+    <button type="button" title="Open the task" onClick={() => openTask(taskId)} style={linkButton(darkMode)}>
+      {`task ${taskId}`}
+    </button>
+  )
+}
+
+/** One line about a knowledge base change, its file and its task as links; a text of another shape as it is. */
+function KnowledgeNoteLine({ text, darkMode }: { text: string; darkMode: boolean }) {
+  const line = parseKnowledgeLine(text)
+  if (!line) return <span>{text}</span>
+  return (
+    <span>
+      {line.head}
+      {line.file && <KnowledgeFileLink base={line.file.base} name={line.file.name} darkMode={darkMode} />}
+      {line.taskId !== undefined && <TaskLinkButton taskId={line.taskId} darkMode={darkMode} />}
+      {line.tail}
+    </span>
+  )
+}
+
+/** AgentHub's lines about a knowledge base change, highlighted apart from every other line and comment. */
+export function KnowledgeNote({ lines, darkMode = false }: { lines: string[]; darkMode?: boolean }) {
+  const look = darkMode ? knowledgeLook.dark : knowledgeLook.light
+  return (
+    <div
+      data-knowledge-note="true"
+      role="note"
+      aria-label="Knowledge base"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+        padding: '8px 12px',
+        borderLeft: `4px solid ${look.bar}`,
+        borderRadius: 8,
+        background: look.bg,
+        color: look.text,
+        fontSize: 13,
+        lineHeight: '20px',
+        overflowWrap: 'anywhere',
+      }}
+    >
+      <span
+        style={{ color: look.label, fontSize: 11, lineHeight: '14px', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase' }}
+      >
+        Knowledge base
+      </span>
+      {lines.map((text, i) => (
+        <KnowledgeNoteLine key={i} text={text} darkMode={darkMode} />
+      ))}
+    </div>
   )
 }
 
@@ -117,6 +211,27 @@ export function Avatar({
       }}
     >
       {user.initials}
+    </span>
+  )
+}
+
+/** The author badge of AgentHub's own comments, in place of an AI user's avatar. */
+export function AgentHubBadge({ size = 30 }: { size?: number }) {
+  return (
+    <span
+      title="AgentHub"
+      aria-label="AgentHub"
+      style={{
+        flex: `0 0 ${size}px`,
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        background: color.muted,
+        display: 'grid',
+        placeItems: 'center',
+      }}
+    >
+      <BoardIcon filled />
     </span>
   )
 }

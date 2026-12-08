@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 MODELS = ["fable", "opus", "sonnet", "haiku"]  # aliases the `claude` CLI accepts for --model
 DEFAULT_MODEL = "opus"
+DEFAULT_MEMORY_FLUSH_MODEL = "opus"  # the model of the memory flush session until Pablo picks another in Settings
 DEFAULT_PORT = 8787
 
 # Folders of the app's own code that an AI user's session may not write: a change to AgentHub

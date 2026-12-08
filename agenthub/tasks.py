@@ -8,6 +8,10 @@ A task created by another task's session (origin `ai_user`) has that task as its
 to it while the parent is not archived (`answers_to`): its questions and its result go to the parent,
 and while it waits it waits on the parent's AI user, not on Pablo.
 The turn status `waiting_on_child` is stored as `waiting_on_user` with `waiting_on_task_id` set.
+
+At the end of every turn the knowledge files the turn's session created, changed or deleted (in its own
+knowledge base and the shared one) are shown on the task and on its ticket; a turn that leaves the task
+`done` asks for a memory flush (`memory_flush.py`), which runs apart and is never waited for.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from typing import TYPE_CHECKING
 from .config import check_model
 from .db import now_iso, now_ms
 from .errors import HubError
+from .knowledge import SHARED
+from .knowledge_notes import announce, updated_line
 from .sessions import TurnOutcome, tool_hint
 
 if TYPE_CHECKING:
@@ -50,6 +56,7 @@ TASK_SELECT = f"""
 SELECT t.*, k.title AS ticket_title,
   (SELECT COALESCE(SUM({TOKEN_SUM}), 0) FROM turns WHERE task_id = t.id) AS session_tokens,
   (SELECT COALESCE(SUM({TOKEN_SUM}), 0) FROM harness_runs WHERE task_id = t.id) AS harness_tokens,
+  (SELECT COALESCE(SUM({TOKEN_SUM}), 0) FROM memory_flushes WHERE task_id = t.id) AS memory_flush_tokens,
   (SELECT text FROM task_events WHERE task_id = t.id AND kind IN {INPUT_KINDS_SQL} ORDER BY id LIMIT 1) AS first_message
 FROM tasks t LEFT JOIN tickets k ON k.id = t.ticket_id
 """
@@ -165,6 +172,7 @@ class Tasks:
             "running_since": row["running_since"],
             "session_tokens": row["session_tokens"],
             "harness_tokens": row["harness_tokens"],
+            "memory_flush_tokens": row["memory_flush_tokens"],
             "harness_runs": runs,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -284,7 +292,7 @@ class Tasks:
             if active:
                 active.stopped = True
                 if active.proc:
-                    _terminate(active.proc)
+                    terminate(active.proc)
             self.hub.ui_bridge.stop_runs(task_id)
             self._set_status(task_id, "waiting_on_user", reason=None)
             self.add_event(task_id, "system", "Stopped by Pablo")
@@ -471,7 +479,7 @@ class Tasks:
         def on_process(proc: subprocess.Popen) -> None:
             active.proc = proc
             if active.stopped:
-                _terminate(proc)
+                terminate(proc)
 
         def on_session(session_id: str) -> None:
             self.db.run("UPDATE tasks SET session_id = ? WHERE id = ?", (session_id, task_id))
@@ -542,13 +550,18 @@ class Tasks:
                     self.add_event(task_id, "error", reason, turn_id=active.turn_id)
             parent_hears = self._what_parent_hears(task_id, active, outcome, structured, reply)
         task = self.get(task_id)
-        sync = self.hub.private.sync(f"task {task_id} ({self.db.user(task['ai_user_id'])['name']}): {task['title'] or ''}".strip())
+        # before the sync, so nothing the sync pulls counts as this turn's; also a stopped or failed turn may have written
+        changed = self.hub.knowledge.take_changes([task["ai_user_id"], SHARED])
+        ai_name = self.db.user(task["ai_user_id"])["name"]
+        sync = self.hub.private.sync(f"task {task_id} ({ai_name}): {task['title'] or ''}".strip())
         if sync.error:
             reason = f"private folder not pushed: {sync.error}"
             self.add_event(task_id, "error", reason)
+        announce(self.hub, task, [updated_line(ai_name, c) for c in changed], comment=True)  # AC25
         with self.lock:
             self._active.pop(task_id, None)
-            self._next_status_after_turn(task_id, active, outcome, structured, reason)
+            if self._next_status_after_turn(task_id, active, outcome, structured, reason):
+                self.hub.memory_flush.request(task_id)
         if parent_hears:
             self.hub.children.report(self.get(task_id), reply, parent_hears)
         self._publish(task_id)
@@ -570,8 +583,8 @@ class Tasks:
             return "result"
         return None  # waiting_on_child: a progress note, not sent
 
-    def _next_status_after_turn(self, task_id: int, active: ActiveTurn, outcome: TurnOutcome, structured: dict | None, reason: str | None) -> None:
-        """Pick the task's status once its turn has ended. Called with the lock held."""
+    def _next_status_after_turn(self, task_id: int, active: ActiveTurn, outcome: TurnOutcome, structured: dict | None, reason: str | None) -> bool:
+        """Pick the task's status once its turn has ended; True when it set `done`. Called with the lock held."""
         task = self.get(task_id)
         if self._queued(task_id) and task["status"] != "archived":
             # messages arrived during the turn, or after Stop while it was finishing: run them next
@@ -591,6 +604,8 @@ class Tasks:
                 self._set_status(task_id, "waiting_on_user", reason=reason, waiting_on=self._pending_child(task_id))
             else:
                 self._set_status(task_id, status, reason=reason)
+                return status == "done"
+        return False
 
     def _pending_child(self, task_id: int) -> int | None:
         """The newest child still at work: running, or waiting on a child of its own."""
@@ -645,7 +660,7 @@ class Tasks:
         with self.lock:
             for active in self._active.values():
                 if active.proc:
-                    _terminate(active.proc)
+                    terminate(active.proc)
 
     # ================================================================ helpers
     def _require(self, task_id: int) -> dict:
@@ -658,8 +673,8 @@ class Tasks:
         self.hub.events.publish("tasks", task_id)
 
 
-def _terminate(proc: subprocess.Popen) -> None:
-    """SIGTERM to the turn's process group, SIGKILL after a grace period."""
+def terminate(proc: subprocess.Popen) -> None:
+    """SIGTERM to the process group of a turn (or of a memory flush session), SIGKILL after a grace period."""
     def signal_group(sig: int) -> None:
         try:
             os.killpg(proc.pid, sig)

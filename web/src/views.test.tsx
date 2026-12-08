@@ -14,19 +14,36 @@ import SettingsPage from './SettingsPage'
 import TaskDialog from './TaskDialog'
 import TasksPage from './TasksPage'
 import TicketDialog from './TicketDialog'
-import type { Bootstrap, ChatEvent, Comment, GithubStatus, Task, TaskDetail, TaskLink, Ticket, TicketDetail } from './api'
+import MemoryFlushesPage from './MemoryFlushesPage'
+import type {
+  ActivityList,
+  Bootstrap,
+  ChatEvent,
+  Comment,
+  FlushList,
+  FlushSession,
+  GithubStatus,
+  Task,
+  TaskDetail,
+  TaskLink,
+  Ticket,
+  TicketDetail,
+} from './api'
 import {
   getState,
   loadActivity,
   loadBoot,
   loadKnowledge,
+  loadMemoryFlushes,
   loadTaskDetail,
   loadTasks,
   loadTicketDetail,
   loadTickets,
+  openMemoryFlushes,
   openTask,
   openTicket,
   refresh,
+  setTab,
 } from './store'
 import type { Dictation } from './voice'
 
@@ -49,6 +66,13 @@ const boot: Bootstrap = {
   ],
   models: ['fable', 'opus', 'sonnet', 'haiku'],
   default_model: 'opus',
+  // the flush model differs from the default model, so a test can tell the two selects apart
+  memory_flush: true,
+  memory_flush_model: 'haiku',
+  memory_flush_usage: {
+    last_7_days: { sessions: 3, tokens: 6100, facts_added: 2 },
+    all_time: { sessions: 5, tokens: 9800, facts_added: 4 },
+  },
   projects: [{ name: 'AgentHub', default_base: 'main', repo: 'git@github.com:owner/AgentHub.git', ready: true }],
   login: { logged_in: true, method: 'claude.ai', subscription: 'max', expires_at: null, detail: 'ok' },
   github: { can_create: true, reason: null },
@@ -84,6 +108,7 @@ function task(over: Partial<Task>): Task {
     running_since: NOW - 1000,
     session_tokens: 12_345,
     harness_tokens: 3000,
+    memory_flush_tokens: 1200,
     harness_runs: [{ run_id: 'retries_1', status: 'running', pending_kind: null, tokens: 3000 }],
     parent: null,
     children: [],
@@ -144,12 +169,12 @@ const ticket: Ticket = {
   updated_at: '2026-11-23T10:05:00Z',
 }
 
-const plain = { child_task: null, in_activity: 1 }
+const plain = { child_task: null, in_activity: 1, kind: 'comment' as const }
 const comments: Comment[] = [
   { id: 10, ticket_id: 1, author_id: 'pablo', body: 'Please look, @Engineer and @DevOps', task_id: null, reply_to_id: null, created_at: '2026-11-23T10:01:00Z', delivered_to: [{ task_id: 3, ai_user_id: 'engineer' }], started: [{ task_id: 4, ai_user_id: 'devops' }], ...plain },
   { id: 11, ticket_id: 1, author_id: 'engineer', body: 'Done, see [the report](/reports/3/report.html)', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:02:00Z', delivered_to: [], started: [], ...plain },
   { id: 12, ticket_id: 1, author_id: 'pablo', body: 'Thanks', task_id: null, reply_to_id: 11, created_at: '2026-11-23T10:03:00Z', delivered_to: [], started: [], ...plain },
-  { id: 13, ticket_id: 1, author_id: 'engineer', body: 'Created a task for DevOps:\n\n> Profile the retry queue', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:04:00Z', delivered_to: [], started: [], child_task: link(childTask), in_activity: 1 },
+  { id: 13, ticket_id: 1, author_id: 'engineer', body: 'Created a task for DevOps:\n\n> Profile the retry queue', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:04:00Z', delivered_to: [], started: [], child_task: link(childTask), in_activity: 1, kind: 'comment' },
 ]
 
 const ticketDetail: TicketDetail = {
@@ -158,6 +183,7 @@ const ticketDetail: TicketDetail = {
   tasks: [tasks[0], tasks[1], childTask],
   session_tokens: 13_295,
   harness_tokens: 3000,
+  memory_flush_tokens: 3600,
   project_info: boot.projects[0],
 }
 
@@ -205,7 +231,9 @@ const answers: Record<string, unknown> = {
     items: [{ comment: comments[1], ticket: { id: 1, key: 'AH-1', title: 'Add retries' }, ai_user_id: 'engineer', task_id: 3 }],
     unseen: 2,
   },
-  'GET /api/knowledge': { knowledge: { data_scientist: ['methods.md'], engineer: [], devops: ['sudo.md', 'server_work.md'] } },
+  'GET /api/knowledge': {
+    knowledge: { data_scientist: ['methods.md'], engineer: [], devops: ['sudo.md', 'server_work.md'], shared: ['learned_reports.md'] },
+  },
 }
 
 const calls: Array<{ method: string; url: string; contentType: string | null }> = []
@@ -229,6 +257,15 @@ const text = (html: string) =>
     .replace(/&#x27;/g, "'")
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
+
+/** The text of inline buttons runs on with the text around them, as on the screen. */
+const shown = (html: string) => text(html.replace(/<\/?button[^>]*>/g, ''))
+
+/** The labels of the buttons in a piece of markup. */
+const buttons = (html: string) => (html.match(/<button[^>]*>[^<]*<\/button>/g) ?? []).map((b) => text(b).trim())
+
+/** The highlighted blocks of AgentHub's lines and comments about knowledge base changes. */
+const notes = (html: string): string[] => html.match(/<div data-knowledge-note="true"[\s\S]*?<\/div>/g) ?? []
 
 /** The header's text, as the page shows it. */
 const headerText = () => text(/<header[\s\S]*?<\/header>/.exec(renderToStaticMarkup(<App />))?.[0] ?? '')
@@ -355,21 +392,22 @@ describe('views rendered from contract-shaped data', () => {
 })
 
 describe('knowledge bases in Settings', () => {
-  const devops = boot.users[3]
   const file = { user_id: 'devops', name: 'sudo.md', content: 'Ask Pablo before each sudo command.' }
 
-  it('lists the files of each AI user\'s knowledge base, and none for Pablo', async () => {
+  it('lists the files of each AI user\'s knowledge base and of the shared one, and none for Pablo', async () => {
     await loadKnowledge()
     const html = renderToStaticMarkup(<SettingsPage />)
     const page = text(html)
     expect(page).toContain('Knowledge bases')
-    for (const name of ['methods.md', 'sudo.md', 'server_work.md', 'No files yet.']) expect(page).toContain(name)
+    for (const name of ['methods.md', 'sudo.md', 'server_work.md', 'No files yet.', 'learned_reports.md']) expect(page).toContain(name)
     const cards = html.match(/aria-label="Knowledge base of [^"]*"/g) ?? []
     expect(cards).toEqual([
       'aria-label="Knowledge base of Data Scientist"',
       'aria-label="Knowledge base of Engineer"',
       'aria-label="Knowledge base of DevOps"',
+      'aria-label="Knowledge base of Shared"',
     ])
+    expect(page).toContain('Shared Loaded into every task of every AI user.')
     expect(page).toContain("the AI users' role prompts and knowledge bases, and the Claude login")
     expect(page).toContain("The other AI users see it as this AI user's role")
   })
@@ -377,7 +415,7 @@ describe('knowledge bases in Settings', () => {
   const editor = (props: Partial<Parameters<typeof KnowledgeFileEditor>[0]>) =>
     renderToStaticMarkup(
       <KnowledgeFileEditor
-        user={devops}
+        base={{ id: 'devops', name: 'DevOps' }}
         file={file}
         note={null}
         onNote={() => {}}
@@ -633,5 +671,277 @@ describe('card description fields', () => {
     expect(textareas(ticketDialog)).toEqual([expect.stringContaining('rows="3"')])
     for (const html of [newTask, settings, ticketDialog]) expect(html).not.toContain('field-sizing')
     expect(renderToStaticMarkup(<Board />)).not.toContain('role="dialog"')
+  })
+})
+
+describe('the memory flush in Settings and its tokens', () => {
+  const zeros = { sessions: 0, tokens: 0, facts_added: 0 }
+
+  it('shows the switch, the flush model and the usage figures, whose sessions link to the page', () => {
+    const html = renderToStaticMarkup(<SettingsPage />)
+    const page = text(html)
+    expect(page).toContain('Memory flush')
+    expect(html).toMatch(/<input type="checkbox"[^>]*checked=""[^>]*\/>Save lasting facts when a task becomes done/)
+    const flushModel = /<select[^>]*aria-label="Memory flush model"[^>]*>[\s\S]*?<\/select>/.exec(html)?.[0] ?? ''
+    expect(flushModel).toContain('<option value="haiku" selected="">')
+    const defaultModel = /<select[^>]*aria-label="Default model"[^>]*>[\s\S]*?<\/select>/.exec(html)?.[0] ?? ''
+    expect(defaultModel).toContain('<option value="opus" selected="">')
+    expect(page).toContain('Sessions Tokens Facts added Last 7 days 3 6.1k 2 All time 5 9.8k 4')
+    expect(html).toMatch(/<a href="\/settings\/memory-flushes\?last_7_days=1"[^>]*>3<\/a>/)
+    expect(html).toMatch(/<a href="\/settings\/memory-flushes"[^>]*>5<\/a>/)
+  })
+
+  it('shows 0 in every cell before the first flush, and both rows also with the switch off', async () => {
+    try {
+      await applyBoot({ memory_flush: false, memory_flush_usage: { last_7_days: zeros, all_time: zeros } })
+      const html = renderToStaticMarkup(<SettingsPage />)
+      expect(html).not.toMatch(/<input type="checkbox"[^>]*checked=""[^>]*\/>Save lasting facts/)
+      expect(text(html)).toContain('Last 7 days 0 0 0 All time 0 0 0')
+      expect(html).toMatch(/<a href="\/settings\/memory-flushes\?last_7_days=1"[^>]*>0<\/a>/)
+      expect(html).toMatch(/<a href="\/settings\/memory-flushes"[^>]*>0<\/a>/)
+    } finally {
+      await applyBoot({})
+    }
+  })
+
+  it('shows the memory tokens beside session and harness in the four places', async () => {
+    openTask(3)
+    await loadTaskDetail()
+    expect(text(renderToStaticMarkup(<TaskDialog />))).toContain('12.3k session 3k harness 1.2k memory')
+    expect(text(renderToStaticMarkup(<TasksPage />))).toContain('12.3k session 3k harness 1.2k memory')
+    openTicket(1)
+    await loadTicketDetail()
+    const ticketPage = text(renderToStaticMarkup(<TicketDialog />))
+    expect(ticketPage).toContain('Total 13.3k session 3k harness 3.6k memory') // the ticket's total
+    expect(ticketPage).toContain('12.3k session 3k harness 1.2k memory') // a task of the ticket
+  })
+})
+
+describe('knowledge base changes on the task, the ticket and in Activity', () => {
+  it('highlights each kind of line in the task dialog, with links to the file and to the task', async () => {
+    const lines = [
+      'Saved to knowledge base: engineer/learned_reports.md: Reports are written in HTML.',
+      'Removed from knowledge base: shared/learned_old.md: The old rule.',
+      'Handed to DevOps (task 57): DevOps never restarts nginx without asking.',
+      'Not saved, concerns DevOps, and no task was created for it: DevOps keeps the logs.',
+      'Knowledge base updated by Engineer: engineer/notes.md (created)',
+      'Knowledge base updated by Engineer: engineer/old notes.md (deleted)',
+    ]
+    const saved = answers['GET /api/tasks/3']
+    try {
+      answers['GET /api/tasks/3'] = { ...taskDetail, events: [...taskDetail.events, ...lines.map((l, i) => line(20 + i, 'knowledge', l))] }
+      openTask(3)
+      await loadTaskDetail()
+      const html = renderToStaticMarkup(<TaskDialog />)
+      const found = notes(html)
+      expect(found).toHaveLength(lines.length) // no other chat kind carries the attribute
+      expect(found.map((n) => shown(n).replace(/^ Knowledge base /, '').trim())).toEqual(lines)
+      expect(found.map(buttons)).toEqual([
+        ['engineer/learned_reports.md'],
+        [],
+        ['task 57'],
+        [],
+        ['engineer/notes.md'],
+        [],
+      ])
+    } finally {
+      answers['GET /api/tasks/3'] = saved
+      await loadTaskDetail()
+    }
+  })
+
+  const agentHubComment: Comment = {
+    id: 14,
+    ticket_id: 1,
+    author_id: 'engineer',
+    body:
+      'Saved to knowledge base: engineer/learned_reports.md: Reports are written in HTML.\n' +
+      'Removed from knowledge base: shared/learned_old.md: The old rule.',
+    task_id: 3,
+    reply_to_id: null,
+    created_at: '2026-11-23T10:05:00Z',
+    delivered_to: [],
+    started: [],
+    child_task: null,
+    in_activity: 1,
+    kind: 'knowledge',
+  }
+
+  it('shows AgentHub\'s comment in the ticket dialog under "AgentHub", highlighted, and other comments as before', async () => {
+    const saved = answers['GET /api/tickets/1']
+    try {
+      answers['GET /api/tickets/1'] = { ...ticketDetail, comments: [...comments, agentHubComment] }
+      openTicket(1)
+      await loadTicketDetail()
+      const html = renderToStaticMarkup(<TicketDialog />)
+      const found = notes(html)
+      expect(found).toHaveLength(1)
+      const [note = ''] = found
+      expect(shown(note)).toContain(
+        'Knowledge base Saved to knowledge base: engineer/learned_reports.md: Reports are written in HTML. ' +
+          'Removed from knowledge base: shared/learned_old.md: The old rule.',
+      )
+      expect(buttons(note)).toEqual(['engineer/learned_reports.md'])
+      expect(html).toContain('aria-label="AgentHub"')
+      expect(html).toContain('>AgentHub</span>')
+      expect(text(html)).toContain('Done, see the report') // an AI user's comment, as markdown
+    } finally {
+      answers['GET /api/tickets/1'] = saved
+      await loadTicketDetail()
+    }
+  })
+
+  it('shows AgentHub\'s comment in Activity under "AgentHub", with a reply box for the AI user\'s task', async () => {
+    const saved = answers['GET /api/activity'] as ActivityList
+    try {
+      answers['GET /api/activity'] = {
+        items: [{ comment: agentHubComment, ticket: { id: 1, key: 'AH-1', title: 'Add retries' }, ai_user_id: 'engineer', task_id: 3 }, ...saved.items],
+        unseen: 3,
+      }
+      await loadActivity()
+      const html = renderToStaticMarkup(<ActivityPage />)
+      expect(notes(html)).toHaveLength(1)
+      expect(html).toContain('aria-label="AgentHub"')
+      expect(text(html)).toContain('Done, see the report') // the Engineer's own entry
+      expect(html.match(/Reply to Engineer/g)?.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      answers['GET /api/activity'] = saved
+      await loadActivity()
+    }
+  })
+})
+
+describe('the page "Memory flushes"', () => {
+  const zeros = { sessions: 0, tokens: 0, facts_added: 0 }
+  const session = (over: Partial<FlushSession>): FlushSession => ({
+    id: 1,
+    started_at: NOW - 60_000,
+    duration_ms: 3000,
+    outcome: 'completed',
+    error: null,
+    model: 'opus',
+    tokens: 500,
+    task: link(parentTask),
+    ticket: { id: 1, key: 'AH-1', title: 'Add retries' },
+    entries: [],
+    ...over,
+  })
+  const list = (sessions: FlushSession[], summary = { sessions: sessions.length, tokens: 3000, facts_added: 2 }): FlushList => ({
+    sessions,
+    page: 1,
+    page_size: 50,
+    summary,
+  })
+  const four = [
+    session({
+      id: 4,
+      tokens: 1500,
+      entries: [
+        { what: 'created', knowledge_base: 'engineer', file: 'learned_reports.md', ai_user_id: null, child_task_id: null, sentence: 'Reports are written in HTML.' },
+        { what: 'changed', knowledge_base: 'shared', file: 'learned_language.md', ai_user_id: null, child_task_id: null, sentence: 'Answer in Spanish.' },
+        { what: 'removed', knowledge_base: 'engineer', file: 'learned_old.md', ai_user_id: null, child_task_id: null, sentence: 'The old rule.' },
+        { what: 'handed', knowledge_base: null, file: null, ai_user_id: 'devops', child_task_id: 6, sentence: 'DevOps asks before a restart.' },
+        { what: 'not_saved', knowledge_base: null, file: null, ai_user_id: 'data_scientist', child_task_id: null, sentence: 'Plots use a log scale.' },
+      ],
+    }),
+    session({ id: 3, task: link(tasks[2]), ticket: null, tokens: 400 }),
+    session({ id: 2, outcome: 'failed', error: 'usage limit reached', tokens: 600 }),
+    session({ id: 1, outcome: 'running', duration_ms: null, tokens: 0 }),
+  ]
+
+  const leave = () => setTab('board')
+
+  it('opens from a figure of Settings with its filter, and asks the API for the same view', async () => {
+    try {
+      answers['GET /api/memory-flushes?last_7_days=1'] = list(four)
+      openMemoryFlushes({ last7Days: true })
+      await loadMemoryFlushes()
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/memory-flushes?last_7_days=1')).toBe(true)
+      expect(getState().tab).toBe('settings')
+      const html = renderToStaticMarkup(<App />)
+      const page = text(html)
+      expect(page).toContain('Memory flushes')
+      for (const section of ['Default model', 'Role prompts', 'Knowledge bases', 'Claude login']) expect(page).not.toContain(section)
+      expect(/<input[^>]*id="flushes-last-7-days"[^>]*>/.exec(html)?.[0]).toContain('checked=""')
+      expect(/<input[^>]*id="flushes-changed-only"[^>]*>/.exec(html)?.[0]).not.toContain('checked')
+    } finally {
+      leave()
+    }
+  })
+
+  it('shows each session with its task, ticket, AI user, model, tokens, result and changes', async () => {
+    try {
+      answers['GET /api/memory-flushes'] = list(four)
+      openMemoryFlushes()
+      await loadMemoryFlushes()
+      const html = renderToStaticMarkup(<MemoryFlushesPage />)
+      const rows = html.match(/<article data-flush-session="\d+"[\s\S]*?<\/article>/g) ?? []
+      expect(rows).toHaveLength(4)
+      const [saving, nothing, failed, running] = rows.map(text)
+      expect(saving).toContain('Task 3 · Retry the webhook sender')
+      expect(saving).toContain('AH-1 · Add retries')
+      expect(saving).toContain('Engineer')
+      expect(saving).toContain('opus') // the session's model; the bootstrap's flush model is haiku
+      expect(saving).not.toContain('haiku')
+      expect(saving).toContain('1.5k tokens')
+      expect(saving).toContain('Saved 2, removed 1')
+      expect(buttons(rows[0] ?? '')).toEqual([
+        'Task 3 · Retry the webhook sender',
+        'AH-1 · Add retries',
+        'engineer/learned_reports.md',
+        'shared/learned_language.md',
+        'task 6',
+      ])
+      const savingShown = shown(rows[0] ?? '')
+      expect(savingShown).toContain('created engineer/learned_reports.md: Reports are written in HTML.')
+      expect(savingShown).toContain('changed shared/learned_language.md: Answer in Spanish.')
+      expect(rows[0]).toContain('>engineer/learned_old.md</span>: The old rule.') // plain text, no link
+      expect(savingShown).toContain('Handed to DevOps (task 6): DevOps asks before a restart.')
+      expect(saving).toContain('Not saved, concerns Data Scientist, and no task was created for it: Plots use a log scale.')
+      expect(nothing).toContain('Nothing to save')
+      expect(nothing).not.toContain('AH-1')
+      expect(nothing).toContain('Data Scientist')
+      expect(failed).toContain('Failed: usage limit reached')
+      expect(running).toContain('Running')
+      expect(running).toContain('–') // no duration while it runs
+      const page = text(html)
+      expect(page).toContain('4 sessions · 3k tokens · 2 facts added')
+      expect(page).not.toContain('Page 1 of')
+    } finally {
+      leave()
+    }
+  })
+
+  it('pages 50 sessions at a time', async () => {
+    try {
+      answers['GET /api/memory-flushes'] = list(four, { sessions: 120, tokens: 60_000, facts_added: 30 })
+      openMemoryFlushes()
+      await loadMemoryFlushes()
+      const page = text(renderToStaticMarkup(<MemoryFlushesPage />))
+      expect(page).toContain('120 sessions · 60k tokens · 30 facts added')
+      expect(page).toMatch(/Newer Page 1 of 3 Older/)
+    } finally {
+      leave()
+    }
+  })
+
+  it('says when there is no session, and Settings shows again after a tab change', async () => {
+    try {
+      answers['GET /api/memory-flushes?changed=1'] = list([], zeros)
+      openMemoryFlushes({ changedOnly: true })
+      await loadMemoryFlushes()
+      expect(text(renderToStaticMarkup(<MemoryFlushesPage />))).toContain('No session matches these filters.')
+      answers['GET /api/memory-flushes'] = list([], zeros)
+      openMemoryFlushes()
+      await loadMemoryFlushes()
+      expect(text(renderToStaticMarkup(<MemoryFlushesPage />))).toContain('No flush session yet.')
+      setTab('settings')
+      expect(getState().flushesView).toBeNull()
+      const page = text(renderToStaticMarkup(<App />))
+      expect(page).toContain('Role prompts')
+      expect(page).not.toContain('Memory flushes')
+    } finally {
+      leave()
+    }
   })
 })
