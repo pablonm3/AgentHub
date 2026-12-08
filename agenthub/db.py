@@ -14,7 +14,7 @@ from .config import DEFAULT_MEMORY_FLUSH_MODEL, DEFAULT_MODEL
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS = Path(__file__).with_name("migrations")  # <version>_<name>.sql brings version - 1 to version
-VERSION = 3  # the version schema.sql creates
+VERSION = 4  # the version schema.sql creates
 ROLES = Path(__file__).parent / "prompts" / "roles"
 
 SEED_USERS = [

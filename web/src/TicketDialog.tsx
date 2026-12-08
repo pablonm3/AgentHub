@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { api, type Comment, type Task, type TicketDetail, type TicketPatch, type User } from './api'
+import { api, type Comment, type Task, type Ticket, type TicketDetail, type TicketPatch, type User } from './api'
 import CommentBox from './CommentBox'
 import DescriptionField from './DescriptionField'
 import { positionFor } from './lib/board'
@@ -102,6 +102,7 @@ export default function TicketDialog() {
       >
         <EditableTitle value={ticket.title} ariaLabel="Edit ticket title" onSave={(title) => save({ title })} />
       </h2>
+      <CreatedBy ticket={ticket} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '24px 32px', padding: '20px 24px 24px' }}>
         <div style={{ flex: '999 1 380px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 22 }}>
           <Description text={ticket.description} onSave={(description) => save({ description })} />
@@ -365,6 +366,29 @@ function CommentView({
         )}
       </div>
     </div>
+  )
+}
+
+/** "Created by Pablo", or "Created by <AI user> from task <id>" with the task as a button that opens it. */
+function CreatedBy({ ticket }: { ticket: Ticket }) {
+  const taskId = ticket.created_by_task_id
+  return (
+    <p style={{ margin: '4px 24px 0', color: color.muted, fontSize: 13, lineHeight: '18px' }}>
+      Created by {userName(ticket.created_by_id)}
+      {taskId !== null && (
+        <>
+          {' from '}
+          <button
+            type="button"
+            title={`Open task ${taskId}`}
+            onClick={() => openTask(taskId)}
+            style={{ padding: 0, border: 0, background: 'transparent', color: color.accentInk, fontSize: 13, fontWeight: 600 }}
+          >
+            task {taskId}
+          </button>
+        </>
+      )}
+    </p>
   )
 }
 

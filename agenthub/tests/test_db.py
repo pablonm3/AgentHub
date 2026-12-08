@@ -106,17 +106,19 @@ def _shape(db: Database) -> dict:
 
 
 def test_a_version_1_file_is_migrated_with_every_row_kept(tmp_path):
-    # Constraint: the installed database (version 1) moves to the current version at the first start, through every
-    #             migration, and keeps every row (AC23).
+    # Constraint: a version 1 database moves to the current version at the first start, through every migration, and
+    #             keeps every row (AC23).
     # Input: a version 1 file with a ticket, two tasks, two comments, three chat lines and a turn; opened by Database.
-    # Expected output: version 3, the same rows and old columns, no parent on any task, comments listed in Activity and
-    #                  of kind `comment`, a .v1.bak copy at version 1; a child row is accepted, a second open task and an
-    #                  orphan turn are not.
+    # Expected output: version 4, the same rows and old columns, no parent on any task, comments listed in Activity and
+    #                  of kind `comment`, the ticket created by Pablo with no task, a .v1.bak copy at version 1; a child
+    #                  row is accepted, a second open task and an orphan turn are not.
     path = _version_1_file(tmp_path / "agenthub.db")
     before = {t: _rows(sqlite3.connect(path), t) for t in ("tickets", "tasks", "comments", "turns", "task_events", "users")}
     db = Database(path)
-    assert db.value("PRAGMA user_version") == 3
-    assert {t: _rows(db, t) for t in ("tickets", "turns", "users")} == {t: before[t] for t in ("tickets", "turns", "users")}
+    assert db.value("PRAGMA user_version") == 4
+    assert {t: _rows(db, t) for t in ("turns", "users")} == {t: before[t] for t in ("turns", "users")}
+    assert [r[:-2] for r in _rows(db, "tickets")] == before["tickets"]  # version 4 adds the creator columns
+    assert {r[-2:] for r in _rows(db, "tickets")} == {("pablo", None)}
     old_columns = [c[1] for c in sqlite3.connect(":memory:").executescript(SCHEMA_V1.read_text()).execute("PRAGMA table_info(tasks)")]
     assert [tuple(r) for r in db.conn().execute(f"SELECT {', '.join(old_columns)} FROM tasks ORDER BY id")] == before["tasks"]
     assert db.all("SELECT parent_task_id, waiting_on_task_id FROM tasks") == [{"parent_task_id": None, "waiting_on_task_id": None}] * 2
@@ -140,14 +142,17 @@ def test_a_version_1_file_is_migrated_with_every_row_kept(tmp_path):
 
 
 def test_a_migrated_file_has_the_shape_of_a_fresh_one(tmp_path):
-    # Constraint: schema.sql and the migrations describe the same version 3 database.
-    # Input: a migrated version 1 file, a migrated version 2 file and a new empty file.
+    # Constraint: schema.sql and the migrations describe the same version 4 database.
+    # Input: a migrated version 1 file, a migrated version 2 file, a migrated version 3 file and a new empty file.
     # Expected output: the same tables, columns (name, type, default, key) in the same order, and the same indexes.
-    from_1 = Database(_version_1_file(tmp_path / "v1.db"))
-    from_2 = Database(_version_2_file(tmp_path / "v2.db"))
+    from_v1 = Database(_version_1_file(tmp_path / "v1.db"))
+    from_v2 = Database(_version_2_file(tmp_path / "v2.db"))
+    from_v3 = Database(_version_3_file(tmp_path / "v3.db"))
     fresh = Database(tmp_path / "new.db")
-    assert _shape(from_1) == _shape(fresh) == _shape(from_2)
-    assert fresh.value("PRAGMA user_version") == 3
+    assert _shape(from_v1) == _shape(fresh)
+    assert _shape(from_v2) == _shape(fresh)
+    assert _shape(from_v3) == _shape(fresh)
+    assert fresh.value("PRAGMA user_version") == 4
 
 
 def test_a_failed_migration_leaves_the_file_at_version_1(tmp_path, monkeypatch):
@@ -160,7 +165,7 @@ def test_a_failed_migration_leaves_the_file_at_version_1(tmp_path, monkeypatch):
     before = {t: _rows(sqlite3.connect(path), t) for t in ("tasks", "comments", "task_events")}
     broken = tmp_path / "migrations"
     broken.mkdir()
-    for script in db_module.MIGRATIONS.glob("*.sql"):
+    for script in db_module.MIGRATIONS.glob("*.sql"):  # every step must exist, or no script runs at all
         (broken / script.name).write_text(script.read_text())
     script = (db_module.MIGRATIONS / "002_child_tasks.sql").read_text()
     (broken / "002_child_tasks.sql").write_text(script.replace("ALTER TABLE comments", "ALTER TABLE no_such_table"))
@@ -201,19 +206,22 @@ def _version_2_file(path: Path) -> Path:
     return path
 
 
-def test_a_version_2_file_is_migrated_to_version_3_with_every_row_kept(tmp_path):
-    # Constraint: AC4 (migrated database) — the installed database (version 2) moves to version 3 at the first start,
-    #             keeps every row, and gets the flush switch on and the flush model `opus` beside its own default model.
+def test_a_version_2_file_is_migrated_with_every_row_kept(tmp_path):
+    # Constraint: AC4 (migrated database) — a version 2 database moves to the current version at the first start,
+    #             through both migrations, keeps every row, and gets the flush switch on and the flush model `opus`
+    #             beside its own default model.
     # Input: a version 2 file with a ticket, a task, two comments, two chat lines, a turn, default model `sonnet`.
-    # Expected output: version 3; every row and old column kept; every old comment of kind `comment`; the two flush
-    #                  tables exist and are empty; memory_flush `on`, memory_flush_model `opus`, default_model `sonnet`;
-    #                  a .v2.bak copy at version 2; a comment of another kind and a flush row of no task are refused.
+    # Expected output: version 4; every row and old column kept, the ticket created by Pablo with no task; every old
+    #                  comment of kind `comment`; the two flush tables exist and are empty; memory_flush `on`,
+    #                  memory_flush_model `opus`, default_model `sonnet`; one backup copy, .v2.bak at version 2;
+    #                  a comment of another kind and a flush row of no task are refused.
     path = _version_2_file(tmp_path / "agenthub.db")
     before = {t: _rows(sqlite3.connect(path), t) for t in ("tickets", "tasks", "comments", "turns", "task_events", "users")}
     db = Database(path)
-    assert db.value("PRAGMA user_version") == 3
-    assert {t: _rows(db, t) for t in ("tickets", "tasks", "turns", "task_events", "users")} == {
-        t: before[t] for t in ("tickets", "tasks", "turns", "task_events", "users")}
+    assert db.value("PRAGMA user_version") == 4
+    assert {t: _rows(db, t) for t in ("tasks", "turns", "task_events", "users")} == {
+        t: before[t] for t in ("tasks", "turns", "task_events", "users")}
+    assert _rows(db, "tickets") == [row + ("pablo", None) for row in before["tickets"]]  # version 4 adds the creator columns
     assert [r[:-1] for r in _rows(db, "comments")] == before["comments"] and {r[-1] for r in _rows(db, "comments")} == {"comment"}
     assert db.value("SELECT COUNT(*) FROM memory_flushes") == 0 and db.value("SELECT COUNT(*) FROM memory_flush_entries") == 0
     assert db.setting("memory_flush") == "on"
@@ -221,9 +229,91 @@ def test_a_version_2_file_is_migrated_to_version_3_with_every_row_kept(tmp_path)
     assert db.setting("default_model") == "sonnet" and db.setting("activity_seen_comment_id") == "1"
     backup = sqlite3.connect(tmp_path / "agenthub.db.v2.bak")
     assert backup.execute("PRAGMA user_version").fetchone()[0] == 2 and _rows(backup, "comments") == before["comments"]
+    assert sorted(p.name for p in tmp_path.glob("*.bak")) == ["agenthub.db.v2.bak"]  # one copy, taken before the first step
     with pytest.raises(sqlite3.IntegrityError):
         db.run("UPDATE comments SET kind = 'other' WHERE id = 1")
     with pytest.raises(sqlite3.IntegrityError):
         db.run("INSERT INTO memory_flushes (task_id, upto_event_id, model, started_at) VALUES (99, 0, 'opus', 1)")
     with pytest.raises(sqlite3.IntegrityError):
         db.run("INSERT INTO memory_flushes (task_id, upto_event_id, model, started_at, outcome) VALUES (1, 0, 'opus', 1, 'lost')")
+
+
+# ---------------------------------------------------------------- version 3 → 4: who created a ticket (AC12, AC13)
+SCHEMA_V3 = Path(__file__).with_name("schema_v3.sql")
+TABLES_V3 = ("tickets", "comments", "tasks", "users", "turns", "task_events", "settings", "harness_runs",
+             "memory_flushes", "memory_flush_entries")
+
+
+def _version_3_file(path: Path) -> Path:
+    """A database as the app wrote it before tickets named their creator: two tickets (one assigned to an AI user),
+    a task and its child task, three comments (one of them AgentHub's note about a knowledge base change), a turn,
+    chat lines, a memory flush with one entry, and the flush settings as Pablo changed them."""
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA_V3.read_text())
+    for uid, name, kind, handle, initials, color, _ in SEED_USERS:
+        conn.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, 'role')", (uid, name, kind, handle, initials, color))
+    conn.executescript("""
+        INSERT INTO tickets (id, title, description, stage, position, assignee_id, model, project, labels, created_at, updated_at)
+            VALUES (1, 'Old ticket', 'Old text', 'in_progress', 1, 'engineer', 'opus', 'demo', '["x"]', 'c1', 'u1'),
+                   (2, 'Pablo''s own', '', 'backlog', 2.5, 'pablo', 'haiku', NULL, '[]', 'c2', 'u2');
+        INSERT INTO tasks (id, ticket_id, ai_user_id, origin, origin_comment_id, parent_task_id, title, title_source, model,
+                           status, status_reason, waiting_on_task_id, session_id, system_prompt, token, running_ms,
+                           running_since, created_at, updated_at)
+            VALUES (1, 1, 'engineer', 'assignment', NULL, NULL, 'Kept title', 'ai', 'opus', 'waiting_on_user', NULL, 2,
+                    's1', 'rules', 'tok1', 4200, NULL, 'c', 'u'),
+                   (2, 1, 'devops', 'ai_user', 1, 1, NULL, NULL, 'opus', 'running', NULL, NULL, NULL, 'rules', 'tok2',
+                    0, 7, 'c', 'u');
+        INSERT INTO comments (id, ticket_id, author_id, body, task_id, reply_to_id, created_at, in_activity, kind)
+            VALUES (1, 1, 'engineer', 'Created a task for DevOps', 1, NULL, 'c', 1, 'comment'),
+                   (2, 1, 'devops', 'a question', 2, NULL, 'c', 0, 'comment'),
+                   (3, 1, 'engineer', 'Saved to the knowledge base', 1, NULL, 'c', 1, 'knowledge');
+        INSERT INTO turns (id, task_id, started_at, ended_at, outcome, input_tokens) VALUES (1, 1, 1, 2, 'completed', 50);
+        INSERT INTO task_events (task_id, turn_id, kind, text, created_at, from_task_id)
+            VALUES (1, 1, 'notice', 'assigned', 'c', NULL), (2, NULL, 'ai_user', 'check it', 'c', 1),
+                   (1, -1, 'knowledge', 'Saved to the knowledge base', 'c', NULL);
+        INSERT INTO memory_flushes (id, task_id, upto_event_id, model, started_at, ended_at, outcome, input_tokens)
+            VALUES (1, 1, 1, 'haiku', 10, 20, 'completed', 900);
+        INSERT INTO memory_flush_entries (id, flush_id, what, knowledge_base, file, sentence)
+            VALUES (1, 1, 'created', 'engineer', 'learned_reports.md', 'Reports are HTML pages.');
+        INSERT INTO settings VALUES ('default_model', 'opus'), ('activity_seen_comment_id', '0'),
+                                    ('memory_flush', 'off'), ('memory_flush_model', 'haiku');
+        PRAGMA user_version = 3;
+    """)
+    conn.close()
+    return path
+
+
+def test_a_version_3_file_gets_pablo_as_the_creator_of_every_ticket(tmp_path):
+    # Constraint: AC12 — the installed database (version 3) moves to version 4 at the first start; every ticket is
+    #             Pablo's with no task, every other value of every row is kept, and a copy of the old file lies beside it.
+    # Input: a version 3 file with two tickets, a task and its child, three comments (one a knowledge note), a turn,
+    #        chat lines and a memory flush with an entry; opened by Database.
+    # Expected output: version 4; each ticket row is its old row plus ('pablo', None); every other table unchanged;
+    #                  agenthub.db.v3.bak at version 3 with the old rows and 11 ticket columns.
+    path = _version_3_file(tmp_path / "agenthub.db")
+    before = {t: _rows(sqlite3.connect(path), t) for t in TABLES_V3}
+    db = Database(path)
+    assert db.value("PRAGMA user_version") == 4
+    assert _rows(db, "tickets") == [row + ("pablo", None) for row in before["tickets"]]
+    assert {t: _rows(db, t) for t in TABLES_V3 if t != "tickets"} == {t: before[t] for t in TABLES_V3 if t != "tickets"}
+    backup = sqlite3.connect(tmp_path / "agenthub.db.v3.bak")
+    assert backup.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert {t: _rows(backup, t) for t in TABLES_V3} == before
+    assert len(backup.execute("PRAGMA table_info(tickets)").fetchall()) == 11
+
+
+def test_the_previous_versions_ticket_insert_is_accepted_and_reads_as_pablos(tmp_path):
+    # Constraint: AC13 — after a deploy that went back, the previous code inserts tickets into a version 4 file.
+    # Input: on a fresh file, the 10-column INSERT the version before this change ran, with foreign keys on.
+    # Expected output: the row is accepted, created by Pablo with no task; an unknown creator or task is refused.
+    db = Database(tmp_path / "agenthub.db")
+    ticket = db.run(
+        "INSERT INTO tickets (title, description, stage, position, assignee_id, model, project, labels, created_at, updated_at)"
+        " VALUES ('old code', '', 'backlog', 1, 'engineer', 'opus', NULL, '[]', 'c', 'u')"
+    )
+    assert db.one("SELECT created_by_id, created_by_task_id FROM tickets WHERE id = ?", (ticket,)) == {
+        "created_by_id": "pablo", "created_by_task_id": None}
+    with pytest.raises(sqlite3.IntegrityError):
+        db.run("UPDATE tickets SET created_by_id = 'nobody' WHERE id = ?", (ticket,))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.run("UPDATE tickets SET created_by_task_id = 99 WHERE id = ?", (ticket,))

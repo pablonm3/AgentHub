@@ -6,9 +6,11 @@ DevOps — through tickets and tasks instead of a terminal. Assigning a ticket t
 that AI user's role prompt. What the AI user needs from Pablo comes back as a ticket comment, listed
 in the Activity tab. An AI user can also give a piece of work to another AI user as a child task
 (`agenthub task create`); the child's questions, gates and result go back to the task that asked,
-which answers them itself or asks Pablo. Tasks are saved in a database, so they stop and continue
-later; the Tasks page shows each task's status, title, model, working time, token use, parent and
-child tasks.
+which answers them itself or asks Pablo. An AI user can file a finding as a ticket for Pablo
+(`agenthub ticket create`), which starts no work until he assigns it; every ticket shows on its card
+and in its dialog whether Pablo or an AI user created it. Tasks are saved in a database, so they
+stop and continue later; the Tasks page shows each task's status, title, model, working time, token
+use, parent and child tasks.
 
 Each AI user has a knowledge base, and a shared one is loaded into every task of every AI user (md
 files in `private/knowledge/`, edited in Settings). When a task becomes done, a memory flush — one
@@ -34,7 +36,7 @@ the run's gates reach Pablo as comments.
 | `agenthub/tests/` | pytest suite with a fake `claude` and a fake `gh`; `serve_fake.py` starts the app in fake mode |
 | `web/` | the UI (React, Vite, TypeScript), built to `web/dist` and served by the server |
 | `harness/`, `workflows/`, `skills/general/`, `agentmds/GENERAL.md`, `docs/WORKFLOW_SPEC.md`, `observability/otel.env` | the harness copy: orchestrator, workflows `feature-v1`, `regression-v1` and `research-v1`, the harness skills and rules |
-| `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness` and `ask-ai-user` (give work to another AI user as a child task) |
+| `skills/agents/` | the AI users' shared skills: `search-history` (search tickets, comments and task chats, archived ones included), `coding-harness`, `ask-ai-user` (give work to another AI user as a child task) and `create-ticket` (file a ticket for Pablo) |
 | `scripts/check_public_tree.py` | fails when a tracked file holds private content; run it before every commit |
 | `deploy/`, `.github/workflows/deploy.yml` | tests on every push, and the deploy of a copy installed on a server on every push to `main` (see Deployment) |
 | `private/` | git submodule `AgentHub-private` (private): `agents.md`, `.env`, the harness manifest `harness.yaml`, every project's `AGENTS.md` and skills, the knowledge bases (`knowledge/<AI user id>/` for each AI user and `knowledge/shared/` for all of them), the Claude bridge's instructions, settings and SigNoz stack (`claude_bridge/`). Its `README.md` describes it. Nothing of it is tracked here, and it follows the latest `main` of that repository, not a recorded commit |

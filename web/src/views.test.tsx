@@ -45,6 +45,7 @@ import {
   refresh,
   setTab,
 } from './store'
+import { CreatorBadge } from './ui'
 import type { Dictation } from './voice'
 
 const NOW = Date.now()
@@ -165,6 +166,8 @@ const ticket: Ticket = {
   comment_count: 3,
   task_status: 'running',
   task_waiting_on: null,
+  created_by_id: 'pablo',
+  created_by_task_id: null,
   created_at: '2026-11-23T10:00:00Z',
   updated_at: '2026-11-23T10:05:00Z',
 }
@@ -544,6 +547,69 @@ describe('parent and child tasks', () => {
       keys.forEach((k, i) => (answers[k] = saved[i]))
       await Promise.all([loadTasks(), loadTaskDetail(), loadTicketDetail()])
     }
+  })
+})
+
+describe('who created a ticket', () => {
+  // AH-2 was filed by the Data Scientist's task 16; the fixture ticket AH-1 is Pablo's.
+  const filed: Ticket = { ...ticket, id: 2, key: 'AH-2', title: 'Cache finding', created_by_id: 'data_scientist', created_by_task_id: 16 }
+
+  /** The dialog's "Created by …" line, as markup. */
+  const createdByLine = (html: string) => /<p[^>]*>Created by[\s\S]*?<\/p>/.exec(html)?.[0] ?? ''
+
+  async function withFiledTicket(check: () => Promise<void> | void) {
+    const saved = answers['GET /api/tickets']
+    try {
+      answers['GET /api/tickets'] = { tickets: [ticket, filed] }
+      answers['GET /api/tickets/2'] = { ...ticketDetail, ...filed, comments: [], tasks: [] }
+      await loadTickets()
+      await check()
+    } finally {
+      answers['GET /api/tickets'] = saved
+      delete answers['GET /api/tickets/2']
+      await loadTickets()
+    }
+  }
+
+  it("shows AI and the creator's initials on an AI user's card, beside the assignee's avatar", async () => {
+    // AC16: the chip's text is checked in the raw markup, where a missing space between "AI" and "DS" would show
+    await withFiledTicket(() => {
+      const html = renderToStaticMarkup(<Board />)
+      expect(html).toContain('aria-label="Created by Data Scientist"')
+      expect(html).toContain('>AI DS</span>')
+      expect(html.match(/aria-label="Engineer"/g)).toHaveLength(2) // both cards keep the assignee's avatar
+    })
+  })
+
+  it("shows Human, without initials, on Pablo's card", () => {
+    // AC17
+    const badge = renderToStaticMarkup(<CreatorBadge user={boot.users[0]} />)
+    expect(badge).toContain('aria-label="Created by Pablo"')
+    expect(text(badge).trim()).toBe('Human')
+    const html = renderToStaticMarkup(<Board />)
+    expect(html).toContain('aria-label="Created by Pablo"')
+    expect(text(html)).toContain('Human')
+    expect(html).not.toContain('>AI ')
+  })
+
+  it("names the AI user and its task in the dialog, the task as a button", async () => {
+    // AC14: static markup has no click events, so only the button is checked
+    await withFiledTicket(async () => {
+      openTicket(2)
+      await loadTicketDetail()
+      const line = createdByLine(renderToStaticMarkup(<TicketDialog />))
+      expect(text(line).trim()).toBe('Created by Data Scientist from task 16')
+      expect(line).toMatch(/<button[^>]*>task 16<\/button>/)
+    })
+  })
+
+  it("says Created by Pablo in the dialog of his ticket, with no task", async () => {
+    // AC15
+    openTicket(1)
+    await loadTicketDetail()
+    const line = createdByLine(renderToStaticMarkup(<TicketDialog />))
+    expect(text(line).trim()).toBe('Created by Pablo')
+    expect(line).not.toContain('<button')
   })
 })
 

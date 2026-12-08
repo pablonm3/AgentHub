@@ -13,6 +13,9 @@ piece of work to one of the others. AgentHub creates a **child task** for it, li
 
 - Ask when a part of the work belongs to another AI user's role (deployments and servers to DevOps,
   research and data to Data Scientist, code to Engineer) and you cannot or should not do it yourself.
+- Ask the AI user that created a ticket when your question is about what the ticket means: the
+  input that gave you the ticket names that AI user and the task it created the ticket from. Say
+  both in your request, because the child task is a new session without that task's memory.
 - Do not ask for what you can do in this session, and do not ask to pass a decision that is Pablo's.
 - Each exchange is a turn on both sides and spends account usage: ask once, with everything the
   other AI user needs (the goal, what you know, what you want back, where to find the files).
