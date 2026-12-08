@@ -161,6 +161,10 @@ export interface Ticket {
   task_status: TaskStatus | null
   /** The AI user the newest task waits on; null: Pablo, or not waiting. */
   task_waiting_on: string | null
+  /** The user who created the ticket: `pablo`, or the AI user whose task filed it. */
+  created_by_id: string
+  /** The task whose session created the ticket; null for Pablo's. */
+  created_by_task_id: number | null
   created_at: string
   updated_at: string
 }
