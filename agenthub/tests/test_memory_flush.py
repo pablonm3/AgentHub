@@ -13,8 +13,12 @@ import pytest
 from agenthub import sessions
 from agenthub.memory_flush import FlushRefused, checked_answer, secret_values, stamped, unstamped
 from agenthub.tests.conftest import wait_for
+from agenthub.tests.test_ticket_creator import _file, _session_task
 
 SECRET = "hunter2-XYZ"
+HANDED_LABEL = "[AgentHub, handing Pablo's ticket or comment to the AI user]"
+DEVOPS_TICKET_LABEL = "[AgentHub, showing the ticket as context: written by the AI user DevOps, not by Pablo]"
+CHAT_HEADING = "# The chat since the last flush\n\n"
 
 
 def _git(cwd, *args):
@@ -62,6 +66,29 @@ def _ticket_task(app, title="Reports", description="Write the weekly report.", a
 
 def _prompt(call: dict) -> str:
     return call["argv"][-1]
+
+
+def _chat(prompt: str) -> str:
+    """The part of a flush prompt after its chat heading: the part before it holds the knowledge files."""
+    return prompt.split(CHAT_HEADING, 1)[1]
+
+
+def _chats(env, task_id: int) -> list[str]:
+    """The chat part of every flush session of that task (a prompt starts with `Task <id> of`)."""
+    return [_chat(_prompt(c)) for c in env.flush_calls() if _prompt(c).startswith(f"Task {task_id} of ")]
+
+
+def _ai_ticket(app, ai_user="devops", **fields) -> int:
+    """A ticket that AI user's session filed (for Pablo, in the first stage); its id."""
+    return _file(app, _session_task(app, ai_user), {"title": "Paginate the reports", **fields})["id"]
+
+
+def _assign(app, ticket_id: int, ai_user="engineer") -> int:
+    """Assign the ticket to that AI user; the id of the task this starts, once its turn and flush have ended."""
+    task_id = app.patch(f"/api/tickets/{ticket_id}", {"assignee_id": ai_user})["tasks"][0]["id"]
+    app.wait_task(task_id)
+    app.wait_idle()
+    return task_id
 
 
 def _lines(app, task_id: int, kind: str = "knowledge") -> list[str]:
@@ -153,7 +180,8 @@ def test_the_first_flush_of_an_assigned_or_mentioned_task_reads_its_first_line(a
     #             read by its first flush and counts as a line of Pablo.
     # Input: a ticket assigned to the Engineer whose description holds a rule; a comment mentioning DevOps with a rule;
     #        both tasks become done in their first turn.
-    # Expected output: one flush call per task; the first prompt holds the description, the second the comment.
+    # Expected output: one flush call per task; the first prompt holds the description, the second the comment; both
+    #                  tickets are Pablo's, so each chat starts with the label of AgentHub handing Pablo's text (AC8).
     _script(env)
     _ticket_task(app, description="TICKET-RULE: from now on always write reports in HTML.")
     ticket = app.ticket("Other", "Nothing here.", assignee="pablo")
@@ -162,6 +190,112 @@ def test_the_first_flush_of_an_assigned_or_mentioned_task_reads_its_first_line(a
     prompts = [_prompt(c) for c in env.flush_calls()]
     assert len(prompts) == 2
     assert "TICKET-RULE" in prompts[0] and "MENTION-RULE" in prompts[1]
+    assert all(_chat(p).startswith(HANDED_LABEL + "\n") for p in prompts)
+
+
+# ---------------------------------------------------------------- the first message on a ticket an AI user created
+def test_an_ai_users_ticket_is_context_under_its_writers_name(app, env):
+    # Constraint: AC1, AC3 — on a ticket DevOps created, the flush shows the ticket's title and description under a label
+    #             naming DevOps and no label of Pablo; Pablo's message in the task stays his.
+    # Input: DevOps's ticket with TICKET-RULE in its description, assigned to the Engineer; the task becomes done; Pablo
+    #        then writes PABLO-FACT in the task and it becomes done again.
+    # Expected output: no flush session after the first turn; one after the second, whose chat starts with DevOps's label,
+    #                  the key, the title and the description; TICKET-RULE once; no label of AgentHub handing Pablo's
+    #                  text; "[Pablo]" followed by PABLO-FACT.
+    ticket_id = _ai_ticket(app, description="TICKET-RULE: every list page has 50 rows.")
+    _script(env, message="REPLY")
+    task_id = _assign(app, ticket_id)
+    assert _chats(env, task_id) == []
+    _say(app, task_id, "PABLO-FACT: from now on answer me in Spanish.")
+    [chat] = _chats(env, task_id)
+    assert chat.startswith(
+        f"{DEVOPS_TICKET_LABEL}\nAH-{ticket_id} — Paginate the reports\n\nTICKET-RULE: every list page has 50 rows.\n\n"
+    )
+    assert chat.count("TICKET-RULE") == 1 and HANDED_LABEL not in chat
+    assert "[Pablo]\nPABLO-FACT: from now on answer me in Spanish." in chat
+
+
+def test_an_assigned_ai_users_ticket_without_a_word_of_pablo_runs_no_flush(app, env):
+    # Constraint: AC2 — a task on DevOps's ticket in which Pablo wrote nothing runs no flush session and counts no tokens.
+    # Input: DevOps's ticket, no comment, assigned to the Engineer; the task becomes done; Pablo writes nothing.
+    # Expected output: the task done; no flush call for it; memory_flush_tokens 0; no row of it in GET /api/memory-flushes.
+    ticket_id = _ai_ticket(app, description="TICKET-RULE: every list page has 50 rows.")
+    _script(env, message="REPLY")
+    task_id = _assign(app, ticket_id)
+    task = app.task(task_id)
+    assert task["status"] == "done" and task["memory_flush_tokens"] == 0
+    assert _chats(env, task_id) == []
+    assert task_id not in [s["task_id"] for s in app.get("/api/memory-flushes")["sessions"]]
+
+
+def test_a_mention_on_an_ai_users_ticket_keeps_pablos_comment_apart_from_the_ticket(app, env):
+    # Constraint: AC4, AC5 — on DevOps's ticket, Pablo's mention comment is a line of Pablo, and the ticket's title and
+    #             description stand apart from it under a label naming DevOps.
+    # Input: DevOps's ticket with TICKET-RULE in its description; Pablo comments "@Engineer MENTION-TEXT …".
+    # Expected output: one flush session. Its chat starts with DevOps's label and the ticket, then "[Pablo, ticket
+    #                  comment]" and the comment; MENTION-TEXT once, after TICKET-RULE; no label of AgentHub handing
+    #                  Pablo's text.
+    ticket_id = _ai_ticket(app, description="TICKET-RULE: every list page has 50 rows.")
+    _script(env, message="REPLY")
+    [task_id] = app.comment(ticket_id, "@Engineer MENTION-TEXT: how many reports does the page load today?")["started"]
+    app.wait_task(task_id)
+    app.wait_idle()
+    [chat] = _chats(env, task_id)
+    assert chat.startswith(f"{DEVOPS_TICKET_LABEL}\nAH-{ticket_id} — Paginate the reports\n\nTICKET-RULE")
+    assert "[Pablo, ticket comment]\n@Engineer MENTION-TEXT: how many reports does the page load today?" in chat
+    assert chat.count("MENTION-TEXT") == 1 and chat.index("TICKET-RULE") < chat.index("MENTION-TEXT")
+    assert HANDED_LABEL not in chat
+
+
+def test_a_comment_delivered_to_a_task_on_an_ai_users_ticket_is_pablos_once(app, env):
+    # Constraint: AC3 — Pablo's comment delivered to a task on DevOps's ticket is a line of Pablo, shown once.
+    # Input: DevOps's ticket assigned to the Engineer; after the first turn Pablo comments COMMENT-FACT without a mention.
+    # Expected output: one flush session; "[Pablo, ticket comment]" followed by COMMENT-FACT, once; the chat starts with
+    #                  DevOps's label.
+    ticket_id = _ai_ticket(app)
+    _script(env, message="REPLY")
+    task_id = _assign(app, ticket_id)
+    app.comment(ticket_id, "COMMENT-FACT: the reports go to the shared folder.")
+    app.wait_task(task_id)
+    app.wait_idle()
+    [chat] = _chats(env, task_id)
+    assert chat.startswith(DEVOPS_TICKET_LABEL + "\n")
+    assert "[Pablo, ticket comment]\nCOMMENT-FACT: the reports go to the shared folder." in chat
+    assert chat.count("COMMENT-FACT") == 1
+
+
+def test_pablos_comments_before_the_assignment_of_an_ai_users_ticket_are_his_lines(app, env):
+    # Constraint: AC6 (spec Q1 as assumed) — Pablo's comments on DevOps's ticket before its assignment are lines of Pablo;
+    #             an AI user's comment is in no line.
+    # Input: DevOps's ticket; a comment of DevOps (AI-COMMENT); Pablo's comment COMMENT-RULE without a mention; then the
+    #        Engineer assigned; Pablo writes nothing in the task.
+    # Expected output: one flush session; "[Pablo, ticket comment]" followed by COMMENT-RULE after the ticket line;
+    #                  AI-COMMENT nowhere in the prompt.
+    ticket_id = _ai_ticket(app)
+    filer = app.get(f"/api/tickets/{ticket_id}")["created_by_task_id"]
+    app.hub.tickets.post_ai_comment(ticket_id, "devops", "AI-COMMENT: the page uses LIMIT and OFFSET.", filer)
+    app.comment(ticket_id, "COMMENT-RULE: from now on reports are written in HTML.")
+    _script(env, message="REPLY")
+    task_id = _assign(app, ticket_id)
+    [call] = [c for c in env.flush_calls() if _prompt(c).startswith(f"Task {task_id} of ")]
+    chat = _chat(_prompt(call))
+    assert chat.startswith(DEVOPS_TICKET_LABEL + "\n")
+    assert "[Pablo, ticket comment]\nCOMMENT-RULE: from now on reports are written in HTML." in chat
+    assert "AI-COMMENT" not in _prompt(call)
+
+
+def test_the_creator_that_receives_its_own_ticket_is_named_as_its_writer(app, env):
+    # Constraint: AC7 — the Engineer's ticket assigned to the Engineer names the Engineer, not Pablo, as its writer.
+    # Input: a ticket filed by an Engineer task, assigned to the Engineer; Pablo then writes a message in the task.
+    # Expected output: the chat starts with "… written by the AI user Engineer, not by Pablo"; no label of AgentHub
+    #                  handing Pablo's text.
+    ticket_id = _ai_ticket(app, ai_user="engineer")
+    _script(env, message="REPLY")
+    task_id = _assign(app, ticket_id)
+    _say(app, task_id, "PABLO-FACT: from now on answer me in Spanish.")
+    [chat] = _chats(env, task_id)
+    assert chat.startswith("[AgentHub, showing the ticket as context: written by the AI user Engineer, not by Pablo]\n")
+    assert HANDED_LABEL not in chat
 
 
 def test_the_second_flush_reads_only_what_came_after_the_first(app, env):

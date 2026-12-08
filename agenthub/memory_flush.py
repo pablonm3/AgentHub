@@ -57,6 +57,10 @@ SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|\n+")
 PABLO = "Pablo"
 PABLO_COMMENT = "Pablo, ticket comment"
 HANDED_TO_AI_USER = "AgentHub, handing Pablo's ticket or comment to the AI user"
+TICKET_OF_AI_USER = "AgentHub, showing the ticket as context: written by the AI user {name}, not by Pablo"
+# extended with " AND …" by the queries that pick which of Pablo's comments the first flush counts
+PABLOS_COMMENTS_SELECT = ("SELECT c.body FROM comments c JOIN users u ON u.id = c.author_id"
+                          " WHERE u.kind = 'human' AND c.kind = 'comment'")
 DROPPED_NOTE = "Memory flush: a fact was not saved, because it held a value the chat gives as a password, token or key."
 
 
@@ -468,8 +472,8 @@ class MemoryFlush:
         self.hub.events.publish("tasks", task["id"])
 
     def _lines(self, task: dict, ai: dict, after: int, upto: int) -> list[Line]:
-        """Pablo's lines and the AI user's replies after the last completed flush, and the first line of a task an
-        assignment or a mention started (AC7, AC8)."""
+        """Pablo's lines and the AI user's replies after the last completed flush, and, first, the lines
+        `_first_lines` makes of the first message of a task an assignment or a mention started (AC7, AC8)."""
         rows = self.db.all(
             "SELECT id, kind, text, comment_id FROM task_events WHERE task_id = ? AND id > ? AND id <= ?"
             " AND turn_id IS NOT NULL AND kind IN ('user', 'reply') ORDER BY id",
@@ -483,8 +487,40 @@ class MemoryFlush:
         if task["origin"] in ("assignment", "mention"):
             first = self.db.one("SELECT id, kind, text FROM task_events WHERE task_id = ? ORDER BY id LIMIT 1", (task["id"],))
             if first and first["kind"] == "notice" and after < first["id"] <= upto:
-                lines.insert(0, Line(HANDED_TO_AI_USER, _cut(first["text"], FIRST_LINE_CHARS), pablo=True))
+                lines[:0] = self._first_lines(task, first["text"])
         return lines
+
+    def _first_lines(self, task: dict, first_message: str) -> list[Line]:
+        """The first message of a task that an assignment or a mention started. On a ticket Pablo created it is one
+        line of Pablo. On a ticket an AI user created, the ticket is context under that AI user's name, and only
+        what Pablo himself wrote in that message is his. The parts are read from the records, not cut out of the
+        stored text: a description holding a heading of the message's template would break the cut."""
+        ticket = self.db.one("SELECT id, title, description, created_by_id FROM tickets WHERE id = ?", (task["ticket_id"],))
+        creator = self.db.user(ticket["created_by_id"])
+        if creator["kind"] == "human":
+            return [Line(HANDED_TO_AI_USER, _cut(first_message, FIRST_LINE_CHARS), pablo=True)]
+        shown = f"{ticket_key(ticket['id'])} — {ticket['title']}\n\n{ticket['description'] or '(no description)'}"
+        ticket_line = Line(TICKET_OF_AI_USER.format(name=creator["name"]), _cut(shown, FIRST_LINE_CHARS), pablo=False)
+        pablos = self._mention_comment(task) if task["origin"] == "mention" else self._comments_before_assignment(task)
+        return [ticket_line, *(Line(PABLO_COMMENT, body, pablo=True) for body in pablos)]
+
+    def _mention_comment(self, task: dict) -> list[str]:
+        """Pablo's comment that mentioned the AI user and so started the task."""
+        rows = self.db.all(f"{PABLOS_COMMENTS_SELECT} AND c.id = ?", (task["origin_comment_id"],))
+        return [r["body"] for r in rows]
+
+    def _comments_before_assignment(self, task: dict) -> list[str]:
+        """Pablo's comments on the ticket up to the assignment (the ones the first message lists under
+        "Comments so far")."""
+        # created_at counts whole seconds, so a comment delivered to the task in the second of the assignment
+        # passes the date bound; the task_events condition keeps it from being counted twice
+        rows = self.db.all(
+            f"{PABLOS_COMMENTS_SELECT} AND c.ticket_id = ? AND c.created_at <= ?"
+            " AND c.id NOT IN (SELECT comment_id FROM task_events WHERE task_id = ? AND comment_id IS NOT NULL)"
+            " ORDER BY c.id",
+            (task["ticket_id"], task["created_at"], task["id"]),
+        )
+        return [r["body"] for r in rows]
 
     def _apply(self, changes: list[Change], task_id: int, today: str) -> list[Written]:
         """Write the checked changes through Knowledge; only those that changed a file come back."""
