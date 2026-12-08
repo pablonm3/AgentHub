@@ -512,9 +512,8 @@ class MemoryFlush:
     def _comments_before_assignment(self, task: dict) -> list[str]:
         """Pablo's comments on the ticket up to the assignment (the ones the first message lists under
         "Comments so far")."""
-        # Pablo's comments up to the assignment, minus any already delivered to this task as its own line;
-        # created_at counts whole seconds, so a comment delivered in the second of the assignment passes the
-        # date bound and only the delivered-comment condition leaves it out
+        # created_at counts whole seconds, so a comment delivered to the task in the second of the assignment
+        # passes the date bound; the task_events condition keeps it from being counted twice
         rows = self.db.all(
             f"{PABLOS_COMMENTS_SELECT} AND c.ticket_id = ? AND c.created_at <= ?"
             " AND c.id NOT IN (SELECT comment_id FROM task_events WHERE task_id = ? AND comment_id IS NOT NULL)"
