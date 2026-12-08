@@ -96,6 +96,10 @@ def _rows(db_or_conn, table: str) -> list[tuple]:
     return [tuple(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
 
 
+def _with_creator_pablo(rows: list[tuple]) -> list[tuple]:
+    return [r + ("pablo", None) for r in rows]  # version 4 appends created_by_id, created_by_task_id
+
+
 def _shape(db: Database) -> dict:
     conn = db.conn()
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
@@ -117,8 +121,7 @@ def test_a_version_1_file_is_migrated_with_every_row_kept(tmp_path):
     db = Database(path)
     assert db.value("PRAGMA user_version") == 4
     assert {t: _rows(db, t) for t in ("turns", "users")} == {t: before[t] for t in ("turns", "users")}
-    assert [r[:-2] for r in _rows(db, "tickets")] == before["tickets"]  # version 4 adds the creator columns
-    assert {r[-2:] for r in _rows(db, "tickets")} == {("pablo", None)}
+    assert _rows(db, "tickets") == _with_creator_pablo(before["tickets"])
     old_columns = [c[1] for c in sqlite3.connect(":memory:").executescript(SCHEMA_V1.read_text()).execute("PRAGMA table_info(tasks)")]
     assert [tuple(r) for r in db.conn().execute(f"SELECT {', '.join(old_columns)} FROM tasks ORDER BY id")] == before["tasks"]
     assert db.all("SELECT parent_task_id, waiting_on_task_id FROM tasks") == [{"parent_task_id": None, "waiting_on_task_id": None}] * 2
@@ -221,7 +224,7 @@ def test_a_version_2_file_is_migrated_with_every_row_kept(tmp_path):
     assert db.value("PRAGMA user_version") == 4
     assert {t: _rows(db, t) for t in ("tasks", "turns", "task_events", "users")} == {
         t: before[t] for t in ("tasks", "turns", "task_events", "users")}
-    assert _rows(db, "tickets") == [row + ("pablo", None) for row in before["tickets"]]  # version 4 adds the creator columns
+    assert _rows(db, "tickets") == _with_creator_pablo(before["tickets"])
     assert [r[:-1] for r in _rows(db, "comments")] == before["comments"] and {r[-1] for r in _rows(db, "comments")} == {"comment"}
     assert db.value("SELECT COUNT(*) FROM memory_flushes") == 0 and db.value("SELECT COUNT(*) FROM memory_flush_entries") == 0
     assert db.setting("memory_flush") == "on"
@@ -294,7 +297,7 @@ def test_a_version_3_file_gets_pablo_as_the_creator_of_every_ticket(tmp_path):
     before = {t: _rows(sqlite3.connect(path), t) for t in TABLES_V3}
     db = Database(path)
     assert db.value("PRAGMA user_version") == 4
-    assert _rows(db, "tickets") == [row + ("pablo", None) for row in before["tickets"]]
+    assert _rows(db, "tickets") == _with_creator_pablo(before["tickets"])
     assert {t: _rows(db, t) for t in TABLES_V3 if t != "tickets"} == {t: before[t] for t in TABLES_V3 if t != "tickets"}
     backup = sqlite3.connect(tmp_path / "agenthub.db.v3.bak")
     assert backup.execute("PRAGMA user_version").fetchone()[0] == 3
