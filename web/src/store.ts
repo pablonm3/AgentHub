@@ -93,9 +93,6 @@ let state: AppState = {
   flushes: null,
 }
 
-// `/tickets/abc` names no ticket: the Board is shown, so the address becomes the Board's.
-if (initialTicketId === null && isTicketsPath(pathAtLoad)) writeAddress()
-
 const listeners = new Set<() => void>()
 
 function setState(patch: Partial<AppState>): void {
@@ -445,6 +442,12 @@ function shownAddress(): string {
 function writeAddress(): void {
   if (typeof history !== 'undefined') history.replaceState(null, '', shownAddress())
 }
+
+/** At load, an address under /tickets that names no ticket (`/tickets/abc`) is replaced by the shown view's. */
+function replaceUnknownTicketAddress(): void {
+  if (initialTicketId === null && isTicketsPath(pathAtLoad)) writeAddress()
+}
+replaceUnknownTicketAddress()
 
 /** Shows a tab; it also leaves the page "Memory flushes", whose path must not stay in the address. */
 export function setTab(tab: Tab): void {
