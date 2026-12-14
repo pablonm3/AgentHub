@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review the current Git HEAD against a user-selected comparison branch using specialist subagents for bug and requirements risks, readable incremental changes and architecture, unit-test quality, and documentation-backed frontend compatibility when applicable, followed by a synthesis agent that produces one severity-sorted report. Use when the user asks for a code review, branch review, diff review, pre-PR review, or assessment of whether a feature diff matches its ticket or stated requirements.
+description: Review the current Git HEAD against a user-selected comparison branch using specialist subagents for bug and requirements risks, readable incremental changes and architecture, unit-test quality (five questions answered for every added unit test; a failing answer is a High finding), and documentation-backed frontend compatibility when applicable, followed by a synthesis agent that produces one severity-sorted report. Use when the user asks for a code review, branch review, diff review, pre-PR review, or assessment of whether a feature diff matches its ticket or stated requirements.
 ---
 
 # Code Review
@@ -36,14 +36,17 @@ Assign one section to each specialist:
 
 1. `Bug risks and requirements`: analyze correctness, edge cases, compatibility, security, performance, and supplied requirements using the **Bug risks** criteria.
 2. `Code readability and architecture`: analyze human reviewability, incremental diff quality, readability, modularity, and simplification opportunities using the **Code readability and incremental changes** criteria.
-3. `Unit-test quality`: analyze changed tests, redundant or low-value coverage, missing regression protection, and repository test conventions using the **Unit-test quality** criteria.
+3. `Unit-test quality`: analyze changed tests, redundant or low-value coverage, missing regression protection, and repository test conventions using the **Unit-test quality** criteria, and answer the five questions for every unit test the diff adds.
 4. `Frontend compatibility` (when applicable): inventory and rank the compatibility of every distinct CSS feature and browser-facing JavaScript feature added or behaviorally affected by the diff using the **Frontend compatibility** criteria. This specialist must consult current documentation rather than rely on memory.
+
+Copy the block **Five questions per added test**, from its heading to its last line, into the prompt of the `Unit-test quality` specialist and into the prompt of the summary subagent, word for word. The rest of a prompt may be in your own words; this block may not be paraphrased, shortened, reordered or renumbered, because the report is read against these exact questions.
 
 Require each specialist to return:
 
 - candidate findings sorted by severity, each with a title, exact file and single-line location when possible, category, concrete trigger or evidence, impact, confidence, and smallest practical remediation;
 - section notes, including useful non-blocking suggestions;
 - checks run and their results;
+- from the `Unit-test quality` specialist also: the answers table of the five questions, or `No unit test added.`;
 - `No findings.` when the section has no actionable finding.
 
 Tell specialists to apply the shared severity definitions below. Do not ask them to edit files. Wait for every applicable specialist to finish before starting synthesis.
@@ -52,10 +55,11 @@ Spawn a separate summary subagent after all applicable specialist outputs are av
 
 1. Verify candidate findings against the diff and relevant surrounding code.
 2. Remove duplicates, unsupported speculation, pre-existing issues, and claims not introduced by the diff.
-3. Resolve disagreements and normalize priority using the shared severity definitions.
-4. Preserve concrete non-blocking readability or architecture improvements in `Review notes` without promoting them to defects.
-5. Verify the frontend feature inventory, rankings, and citations, then preserve the compatibility table in the final report. Do not collapse it into findings alone.
-6. Produce the complete final report in the **Report** format below, with the most important findings first.
+3. Resolve disagreements and normalize priority using the shared severity definitions. For a finding that comes from a failing answer to the five questions, check the answer against the test and the diff. When the answer is wrong, correct the answers table and drop the finding. Otherwise keep it at `High`, whatever its impact, and merge another specialist's finding about the same defect of the same test into it.
+4. Preserve the answers table of the five questions in `Test assessment`, one row per added test, and the grouping of its findings (one per test; question 2 once per rule).
+5. Preserve concrete non-blocking readability or architecture improvements in `Review notes` without promoting them to defects.
+6. Verify the frontend feature inventory, rankings, and citations, then preserve the compatibility table in the final report. Do not collapse it into findings alone.
+7. Produce the complete final report in the **Report** format below, with the most important findings first.
 
 Return the summary agent's report as the review result. Do not independently rewrite or re-rank it. If subagent creation is unavailable, explain that this workflow requires subagents and ask whether the user wants a single-agent review instead.
 
@@ -87,6 +91,34 @@ When unit tests are added or changed, evaluate each distinct test constraint:
 - Enforce the repository's unit-test conventions as documented in its AGENTS.md (or CLAUDE.md), including any directories those conventions exclude. If the repository documents no conventions, do not invent any.
 
 Do not demand one test per code path when a smaller set protects the same constraint.
+
+#### Five questions per added test
+
+Answer these five questions for every unit test the diff adds, whatever its suite or language:
+
+1. Do expected values come from a business rule rather than recomputing the code?
+2. Is there at least one edge case and one invalid input?
+3. Does the test name say which rule it protects?
+4. Was production code changed just to make the test pass?
+5. Does the test depend on the clock, the network or execution order?
+
+**Which tests.** A test the diff adds: a new test function, method or named case (a parametrized test is one test). A test that existed at the comparison ref gets no answers, also when the diff edits it; it stays under the criteria above and is read for question 2.
+
+**Answers.** `yes`, `no`, `not applicable: <one-line reason>` or `cannot tell: <one-line reason>`. A failing answer is `no` to question 1, 2 or 3, or `yes` to question 4 or 5. `not applicable` and `cannot tell` are never failing answers.
+
+**How to answer.**
+- Question 1: the rule is the one the feature context states; without feature context, the one the code's documentation, a comment or the test itself states. `no` when the expected value is worked out by the same formula or logic as the code under test, or is read from that code's own constant or output. `cannot tell` when no rule is written anywhere.
+- Question 2: one answer per rule, for all the tests of that rule together, the added ones and those already in the repository; every added test of the rule shows that answer. An edge case is an input at a boundary of the rule; an invalid input is one the rule must reject. `no` says what is missing: the edge case, the invalid input, or both. `not applicable` for a part the code cannot have, for example code that takes no input that can be invalid.
+- Question 3: `no` when the name gives only the function under test or a general word ("works", "handles input"), so that a failure does not say which rule broke.
+- Question 4: read the production changes of the diff. `yes` when one of them serves no requirement and is there only so that this test passes: a branch only the test reaches, a check loosened to fit the test's data, a rule bent to match the test. Name that change.
+- Question 5: `yes` when the test reads the real clock or waits for real time to pass, reaches the real network, or passes only when another test ran first or left state behind. Answer from reading the test; run it alone when that is cheap and safe.
+
+**Return.** A table with one row per added test: the test (file and test name), the rule it protects, and the five answers. When the diff adds no unit test, return `No unit test added.` and nothing else from this block.
+
+**Findings.** A finding from a failing answer has severity `High` and category `unit tests`. Its title names the test, and it states one action: `remove` (the test would protect no rule even after a change) or `change`, with what to change; for question 4 that includes the production change to undo.
+- One finding per added test with a failing answer, listing every question the test fails with the evidence for each. Never one finding per question.
+- Question 2 is failed by a rule, so it is reported once per rule, naming the missing case. A rule with one added test: in that test's finding. A rule with several added tests: one finding for the rule, naming those tests; a test of that rule that also fails another question keeps its own finding, which names question 2 and refers to the rule's finding.
+- A test with no failing answer gets no finding from this block. A test-quality problem that none of the five questions covers (a redundant test, a test of a trivial constant) is reported under the criteria above, at the severity the shared definitions give it.
 
 ### Frontend compatibility
 
@@ -133,11 +165,11 @@ Avoid speculative findings that lack a plausible trigger and observable impact.
 Sort findings from highest to lowest severity. Use these labels consistently:
 
 - `Critical`: likely security compromise, unrecoverable data loss, or a broadly unusable system; blocks merge.
-- `High`: likely incorrect behavior, outage, serious security exposure, or data corruption in a common or important path; blocks merge.
+- `High`: likely incorrect behavior, outage, serious security exposure, or data corruption in a common or important path; or a unit test the diff adds that has a failing answer to one of the five questions (**Five questions per added test**); blocks merge.
 - `Medium`: real defect or maintainability hazard with a narrower trigger or impact; normally fix before merge.
-- `Low`: limited-risk correctness, test-quality, readability, or modularity problem worth addressing but not generally merge-blocking.
+- `Low`: limited-risk correctness, test-quality, readability, or modularity problem worth addressing but not generally merge-blocking. A failing answer to one of the five questions is not a `Low` test-quality problem: it is `High`.
 
-Do not inflate severity because a fix is easy or a code pattern looks undesirable.
+Do not inflate severity because a fix is easy or a code pattern looks undesirable. The five-question rule is not inflation: such a finding is `High` by rule, not by impact, because a test that fails one of the questions gives confidence it has not earned. Neither a specialist nor the summary agent lowers it.
 
 ## Report
 
@@ -153,7 +185,7 @@ Lead with findings, ordered by severity and then by confidence. For each finding
 After the findings, include:
 
 1. `Requirements coverage`: concise status against the supplied context, or state that no ticket/context was provided.
-2. `Test assessment`: tests added or changed, redundant or low-value tests, important gaps, and commands/checks run with results.
+2. `Test assessment`: the five questions as a numbered list and the answers table with one row per unit test the diff adds (or `No unit test added.`), then tests changed, redundant or low-value tests, important gaps, and commands/checks run with results.
 3. `Frontend compatibility`: when applicable, the verified per-feature compatibility table, browser matrix, documentation review date, build/transformation assumptions, compatibility findings, and any runtime-testing limitations. Otherwise state `Not applicable.`
 4. `Review notes`: optional non-blocking readability or modularity improvements and any residual risks or review limitations.
 
