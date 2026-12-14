@@ -18,6 +18,7 @@ import {
   type User,
 } from './api'
 import { DEFAULT_FLUSHES_VIEW, flushesAddress, flushesQuery, flushesViewAt, type FlushesView } from './lib/memoryFlushes'
+import { isTicketsPath, ticketAddress, ticketIdAt } from './lib/ticketAddress'
 
 export type Tab = 'board' | 'tasks' | 'activity' | 'settings'
 const TABS: Tab[] = ['board', 'tasks', 'activity', 'settings']
@@ -66,7 +67,10 @@ function flushesViewAtLoad(): FlushesView | null {
   return typeof location === 'undefined' ? null : flushesViewAt(location.pathname, location.search)
 }
 
+const pathAtLoad = typeof location === 'undefined' ? '' : location.pathname
 const initialFlushesView = flushesViewAtLoad()
+/** The ticket the app was opened at (`/tickets/AH-<id>`); null for any other address. */
+const initialTicketId = ticketIdAt(pathAtLoad)
 
 let state: AppState = {
   boot: null,
@@ -77,7 +81,7 @@ let state: AppState = {
   activity: [],
   unseen: 0,
   tab: initialFlushesView ? 'settings' : tabFromHash(),
-  openTicketId: null,
+  openTicketId: initialTicketId,
   ticketDetail: null,
   openTaskId: null,
   taskDetail: null,
@@ -88,6 +92,9 @@ let state: AppState = {
   flushesView: initialFlushesView,
   flushes: null,
 }
+
+// `/tickets/abc` names no ticket: the Board is shown, so the address becomes the Board's.
+if (initialTicketId === null && isTicketsPath(pathAtLoad)) writeAddress()
 
 const listeners = new Set<() => void>()
 
@@ -281,7 +288,7 @@ export const loadTicketDetail = serial(async () => {
   } catch (err) {
     markOfflineIfUnreachable(err)
     if (err instanceof ApiError && err.status === 404 && state.openTicketId === id) {
-      setState({ openTicketId: null, ticketDetail: null })
+      closeTicket()
       notify('warning', 'That ticket no longer exists.')
     }
   }
@@ -427,10 +434,22 @@ export function startLive(): () => void {
 
 // ---- navigation ----------------------------------------------------------------------------
 
+/** The address of what is shown: the open ticket's, else the page "Memory flushes", else the tab's. */
+function shownAddress(): string {
+  if (state.openTicketId !== null) return ticketAddress(state.openTicketId)
+  if (state.flushesView !== null) return flushesAddress(state.flushesView)
+  return `/#${state.tab}`
+}
+
+/** Puts that address in the browser; no history entry is added. */
+function writeAddress(): void {
+  if (typeof history !== 'undefined') history.replaceState(null, '', shownAddress())
+}
+
 /** Shows a tab; it also leaves the page "Memory flushes", whose path must not stay in the address. */
 export function setTab(tab: Tab): void {
   setState({ tab, flushesView: null, flushes: null })
-  if (typeof history !== 'undefined') history.replaceState(null, '', `/#${tab}`)
+  writeAddress()
   // The Activity page marks its entries seen when it opens.
   if (tab === 'activity') void loadActivity()
 }
@@ -440,11 +459,14 @@ export function openTicket(id: number): void {
     openTicketId: id,
     ticketDetail: state.ticketDetail?.id === id ? state.ticketDetail : null,
   })
+  writeAddress()
   void loadTicketDetail()
 }
 
+/** Closes the ticket dialog; the address becomes the one of the view below it. */
 export function closeTicket(): void {
   setState({ openTicketId: null, ticketDetail: null })
+  writeAddress()
 }
 
 /** Opens a task dialog on top of whatever is shown; closing it shows that again. */
@@ -474,7 +496,7 @@ export function openMemoryFlushes(view: Partial<FlushesView> = {}): void {
   const next = { ...DEFAULT_FLUSHES_VIEW, ...view }
   const same = state.flushesView !== null && flushesQuery(state.flushesView) === flushesQuery(next)
   setState({ tab: 'settings', flushesView: next, flushes: same ? state.flushes : null })
-  if (typeof history !== 'undefined') history.replaceState(null, '', flushesAddress(next))
+  writeAddress()
   void loadMemoryFlushes()
 }
 
