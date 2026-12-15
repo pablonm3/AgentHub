@@ -25,15 +25,15 @@ The report replaces the earlier one for the steps that follow, which read only t
 - Findings: the new findings, plus every earlier finding that is still open, copied with its severity, evidence and remediation (location updated when lines moved) and one more bullet, `- carried: from <earlier report file name>`. The skill's rule to drop issues the diff did not introduce does not remove these: for that rule the diff is the whole branch, `origin/${base_branch}...HEAD`. Sort new and carried findings together by severity.
 - Earlier findings that are fixed: leave them out of Findings and list them in Review notes under `Fixed since <earlier report file name>`, one line each with the commit that fixed it.
 - Requirements coverage: the full table. Re-check a criterion when the new commits can affect it, or when the earlier report had it as not satisfied or not verifiable; copy the other rows with their evidence.
-- Five questions (the skill's block **Five questions per added test**, given word for word to the unit-test specialist and the summary agent):
-  - Answer them for: every unit test the new commits add, and again every test added earlier on the branch that the new commits change.
+- Five questions (the skill's block **Five questions per added test**, given word for word to the unit-test specialist and the summary agent): answer them for every unit test the new commits add, and again for every test added earlier on the branch that the new commits change; a test with a failing answer gets a `[HIGH]` finding, and an earlier five-question finding whose test still fails is carried at `[HIGH]`.
+  - Which tests, in this execution (give this sentence to the unit-test specialist and the summary agent next to the block): for the block's **Which tests** and **Return** rules, a test the diff adds means a test added on the whole branch (`origin/${base_branch}...HEAD`) that the new commits add or change. A test that already existed at `origin/${base_branch}` keeps the block's rule. When the new commits add or change no such test, say so in one line instead of returning only `No unit test added.`, and keep the carried rows. The rule to drop issues the diff did not introduce does not remove a new failing answer on such a test.
   - Severity: a test with a failing answer gets a `### [HIGH] …` finding with `category: unit tests`, counted in `counts.high`, whatever its impact: that is the skill's rule, and step 12 applies code-review findings at `${def_review_severity_threshold}` and above.
   - Earlier five-question findings: the test at HEAD decides (for a finding of a rule, the rule's tests at HEAD).
     - It still has a failing answer: the finding is carried at `[HIGH]`, rewritten to the answers the test has now when the test changed.
     - No failing answer is left, or the test is gone: the finding goes to `Fixed since <earlier report file name>`.
 - Test assessment, in this order:
   1. The five questions.
-  2. The answers table: the rows answered in this execution, plus the row of every test whose finding is carried. When the new commits add no unit test, say so.
+  2. The answers table: the rows answered in this execution, plus the row of every test whose finding is carried. When the new commits add or change no test added on the branch, say so in one line; the carried rows stay.
   3. One line per earlier five-question finding that the new commits resolved (test, question, commit).
   4. One line that counts the earlier rows left out (tests with no failing answer that the new commits did not touch) and names the earlier report.
   5. What the new commits add or change otherwise, and what the earlier report said that still stands, shortened.

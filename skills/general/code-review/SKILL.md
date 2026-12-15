@@ -102,7 +102,7 @@ Answer these five questions for every unit test the diff adds, whatever its suit
 4. Was production code changed just to make the test pass?
 5. Does the test depend on the clock, the network or execution order?
 
-**Which tests.** A test the diff adds: a new test function, method or named case (a parametrized test is one test). A test that existed at the comparison ref gets no answers, also when the diff edits it; it stays under the criteria above and is read for question 2.
+**Which tests.** A test the diff adds: a new test function, method or named case (a parametrized test is one test). A test that existed at the comparison ref gets no answers, also when the diff edits it; it stays under the **Unit-test quality** criteria and counts among the existing tests of its rule for question 2.
 
 **Answers.** `yes`, `no`, `not applicable: <one-line reason>` or `cannot tell: <one-line reason>`. A failing answer is `no` to question 1, 2 or 3, or `yes` to question 4 or 5. `not applicable` and `cannot tell` are never failing answers.
 
@@ -119,7 +119,7 @@ Answer these five questions for every unit test the diff adds, whatever its suit
 - One finding per added test with a failing answer, listing every question the test fails with the evidence for each. Never one finding per question.
 - Question 2 is failed by a rule, so it is reported once per rule, naming the missing case. A rule with one added test: in that test's finding. A rule with several added tests: one finding for the rule, naming those tests; a test of that rule that also fails another question keeps its own finding, which names question 2 and refers to the rule's finding.
   Example: `test_a` and `test_b` protect rule R, which has no invalid-input case, and `test_b` also has a generic name → one finding `R: fails question 2 (test_a, test_b)` and one finding `test_b: fails question 3`, which says that question 2 is in the finding of R.
-- A test with no failing answer gets no finding from this block. A test-quality problem that none of the five questions covers (a redundant test, a test of a trivial constant) is reported under the criteria above, at the severity the shared definitions give it.
+- A test with no failing answer gets no finding from this block. A test-quality problem that none of the five questions covers (a redundant test, a test of a trivial constant) is reported under the **Unit-test quality** criteria, at the severity the shared definitions give it.
 
 ### Frontend compatibility
 

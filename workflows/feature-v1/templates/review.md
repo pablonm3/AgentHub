@@ -37,7 +37,7 @@ A finding from a failing answer to the five questions (see Test assessment) is a
 | AC1 | satisfied / not satisfied / not verifiable | … |
 
 ## Test assessment
-The five questions, numbered, word for word as in the skill. A failing answer is `no` to 1, 2 or 3 and `yes` to 4 or 5.
+The five questions, numbered, word for word as in the skill. A failing answer is `no` to 1, 2 or 3, or `yes` to 4 or 5.
 
 | test | rule | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
