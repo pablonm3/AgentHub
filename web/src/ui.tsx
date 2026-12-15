@@ -32,12 +32,21 @@ export function useNow(active: boolean, intervalMs = 1000): number {
 }
 
 /** The working timer of a task: it advances only while the task is running. */
-export function Timer({ task, style }: { task: Pick<Task, 'status' | 'running_ms' | 'running_since'>; style?: CSSProperties }) {
+export function Timer({
+  task,
+  className,
+  style,
+}: {
+  task: Pick<Task, 'status' | 'running_ms' | 'running_since'>
+  className?: string
+  style?: CSSProperties
+}) {
   const running = task.status === 'running' && task.running_since !== null
   const now = useNow(running)
   return (
     <span
       title="Working time"
+      className={className}
       style={{ fontFamily: font.mono, fontSize: 12, lineHeight: '16px', fontVariantNumeric: 'tabular-nums', ...style }}
     >
       {formatDuration(taskElapsed(task, now))}
@@ -51,6 +60,7 @@ export function TokenCounts({
   harness,
   memory,
   darkMode = false,
+  className,
   style,
 }: {
   session: number
@@ -58,11 +68,13 @@ export function TokenCounts({
   /** The memory flush sessions' tokens, shown also when 0. */
   memory: number
   darkMode?: boolean
+  className?: string
   style?: CSSProperties
 }) {
   const label = { color: darkMode ? dark.dim : color.muted, fontFamily: font.sans, fontWeight: 400 }
   return (
     <span
+      className={className ? `ah-tokens ${className}` : 'ah-tokens'}
       style={{
         display: 'inline-flex',
         gap: 10,
@@ -557,7 +569,7 @@ export function EditableTitle({
         type="button"
         aria-label={ariaLabel}
         title={ariaLabel}
-        className={darkMode ? 'wb-ghost-dark' : 'wb-ghost'}
+        className={darkMode ? 'wb-ghost-dark ah-pencil' : 'wb-ghost ah-pencil'}
         onClick={(e) => {
           e.stopPropagation()
           start()
@@ -590,6 +602,7 @@ export function Dialog({
   zIndex = 40,
   maxWidth = 880,
   darkMode = false,
+  phoneSheet = false,
   children,
 }: {
   label: string
@@ -597,6 +610,8 @@ export function Dialog({
   zIndex?: number
   maxWidth?: number
   darkMode?: boolean
+  /** On a phone, and on a screen at most 500 px tall, the dialog fills the screen (phone.css). */
+  phoneSheet?: boolean
   children: ReactNode
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -606,6 +621,7 @@ export function Dialog({
   }, [])
   return (
     <div
+      className={phoneSheet ? 'ah-dialog-wrap ah-sheet-wrap' : 'ah-dialog-wrap'}
       style={{
         position: 'fixed',
         inset: 0,
@@ -639,7 +655,7 @@ export function Dialog({
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className={darkMode ? 'wb-dark' : undefined}
+        className={[darkMode && 'wb-dark', phoneSheet && 'ah-sheet'].filter(Boolean).join(' ') || undefined}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
@@ -807,9 +823,9 @@ export function CommentIcon() {
   )
 }
 
-export function ChevronIcon() {
+export function ChevronIcon({ className }: { className?: string }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={color.muted} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={className} width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={color.muted} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6 3.5l4.5 4.5L6 12.5" />
     </svg>
   )

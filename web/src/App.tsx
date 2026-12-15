@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import ActivityPage from './ActivityPage'
 import Board from './Board'
 import MemoryFlushesPage from './MemoryFlushesPage'
@@ -6,7 +6,7 @@ import SettingsPage from './SettingsPage'
 import TaskDialog from './TaskDialog'
 import TasksPage from './TasksPage'
 import TicketDialog from './TicketDialog'
-import type { UsageFigure } from './api'
+import type { UsageFigure, User } from './api'
 import { formatRelative } from './lib/format'
 import { waitsOnPablo } from './lib/taskStatus'
 import { formatResetTime, usageLines } from './lib/usage'
@@ -17,11 +17,15 @@ import { Avatar, BellIcon, BoardIcon, Button, Dialog, ErrorBoundary, GearIcon, T
 export default function App() {
   const s = useAppState()
   useEffect(() => startLive(), [])
+  // the panel with the usage figures and the users, which on a phone take the header's place
+  const [moreOpen, setMoreOpen] = useState(false)
+  useEffect(() => setMoreOpen(false), [s.tab])
 
   const waiting = s.tasks.filter(waitsOnPablo).length
 
   return (
     <div
+      className="ah-app"
       style={{
         minHeight: '100vh',
         display: 'flex',
@@ -34,6 +38,7 @@ export default function App() {
       }}
     >
       <header
+        className="ah-header"
         style={{
           display: 'flex',
           flexWrap: 'wrap',
@@ -44,18 +49,21 @@ export default function App() {
           borderBottom: `1px solid ${color.line}`,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 0' }}>
+        <div className="ah-logo" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 0' }}>
           <span
             aria-hidden="true"
             style={{ width: 28, height: 28, borderRadius: 8, background: color.accent, display: 'grid', placeItems: 'center' }}
           >
             <BoardIcon filled />
           </span>
-          <span style={{ fontFamily: font.display, fontSize: 18, lineHeight: '24px', fontWeight: 700, letterSpacing: '-0.01em' }}>
+          <span
+            className="ah-logo-name"
+            style={{ fontFamily: font.display, fontSize: 18, lineHeight: '24px', fontWeight: 700, letterSpacing: '-0.01em' }}
+          >
             AgentHub
           </span>
         </div>
-        <nav aria-label="Views" style={{ display: 'flex', alignSelf: 'stretch', gap: 4 }}>
+        <nav aria-label="Views" className="ah-tabs" style={{ display: 'flex', alignSelf: 'stretch', gap: 4 }}>
           <TabButton tab="board" current={s.tab} icon={<BoardIcon />} label="Board" />
           <TabButton
             tab="tasks"
@@ -72,11 +80,36 @@ export default function App() {
             badge={s.unseen > 0 ? { count: s.unseen, title: 'New AI comments' } : undefined}
           />
         </nav>
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, padding: '12px 0' }}>
-          {s.boot && <UsageLeft figures={s.boot.usage} />}
+        <div className="ah-header-side" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, padding: '12px 0' }}>
+          {s.boot && <UsageLeft figures={s.boot.usage} className="ah-wide-only" />}
+          {/* shown on a phone only (phone.css) */}
           <button
             type="button"
-            className="wb-ghost"
+            className="wb-ghost ah-usage-toggle"
+            aria-expanded={moreOpen}
+            aria-controls={HEADER_MORE_ID}
+            onClick={() => setMoreOpen((open) => !open)}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              gap: 6,
+              minHeight: 40,
+              padding: '0 12px',
+              border: `1px solid ${moreOpen ? color.accent : color.line}`,
+              borderRadius: 9,
+              background: moreOpen ? color.accentSoft : color.surface,
+              color: moreOpen ? color.accentInk : color.ink2,
+              fontSize: 13,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Usage
+            <span aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
+          </button>
+          <button
+            type="button"
+            className="wb-ghost ah-settings"
             aria-current={s.tab === 'settings' ? 'page' : undefined}
             onClick={() => setTab('settings')}
             style={{
@@ -94,18 +127,12 @@ export default function App() {
             }}
           >
             <GearIcon />
-            Settings
+            <span>Settings</span>
           </button>
-          <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 8 }}>
-            {(s.boot?.users ?? [])
-              .slice()
-              .reverse()
-              .map((u) => (
-                <Avatar key={u.id} user={u} size={32} overlap={8} />
-              ))}
-          </div>
+          <UserAvatars users={s.boot?.users ?? []} className="ah-wide-only" />
         </div>
       </header>
+      {moreOpen && s.boot && <HeaderMore figures={s.boot.usage} users={s.boot.users} />}
 
       {s.offline && s.boot && (
         <div role="status" style={{ padding: '8px 24px', background: color.warnSoft, color: color.warnInk, fontSize: 13, fontWeight: 600 }}>
@@ -155,13 +182,51 @@ export default function App() {
 const USAGE_TITLE =
   'The share of each limit of the Claude account still unused, as last reported by an AI turn or a harness step'
 
+const HEADER_MORE_ID = 'ah-header-more'
+
+/** On a phone, the usage figures and the users under the header, opened by the "Usage" button. */
+export function HeaderMore({ figures, users }: { figures: UsageFigure[] | undefined; users: User[] }) {
+  return (
+    <div
+      id={HEADER_MORE_ID}
+      className="ah-header-more"
+      style={{
+        display: 'none',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        padding: '12px 24px',
+        background: color.surface,
+        borderBottom: `1px solid ${color.line}`,
+      }}
+    >
+      <UsageLeft figures={figures} />
+      <UserAvatars users={users} />
+    </div>
+  )
+}
+
+function UserAvatars({ users, className }: { users: User[]; className?: string }) {
+  return (
+    <div className={className} style={{ display: 'flex', alignItems: 'center', paddingLeft: 8 }}>
+      {users
+        .slice()
+        .reverse()
+        .map((u) => (
+          <Avatar key={u.id} user={u} size={32} overlap={8} />
+        ))}
+    </div>
+  )
+}
+
 /** The account's usage left per limit; ages advance and ended periods drop out on a 30 s tick. */
-function UsageLeft({ figures }: { figures: UsageFigure[] | undefined }) {
+function UsageLeft({ figures, className }: { figures: UsageFigure[] | undefined; className?: string }) {
   const now = useNow(true, 30_000)
   const lines = usageLines(figures, now)
   if (lines.length === 0) {
     return (
-      <span title={USAGE_TITLE} style={{ color: color.muted, fontSize: 12, lineHeight: '16px' }}>
+      <span title={USAGE_TITLE} className={className} style={{ color: color.muted, fontSize: 12, lineHeight: '16px' }}>
         Usage left: not known
       </span>
     )
@@ -169,6 +234,7 @@ function UsageLeft({ figures }: { figures: UsageFigure[] | undefined }) {
   return (
     <div
       title={USAGE_TITLE}
+      className={className}
       style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 14px', fontSize: 12, lineHeight: '16px' }}
     >
       <span style={{ color: color.muted, fontWeight: 600 }}>Usage left</span>
@@ -227,7 +293,7 @@ function TabButton({
   return (
     <button
       type="button"
-      className="wb-ghost"
+      className="wb-ghost ah-tab"
       onClick={() => setTab(tab)}
       aria-current={on ? 'page' : undefined}
       style={{

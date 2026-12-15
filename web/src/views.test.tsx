@@ -1,11 +1,13 @@
+/// <reference types="node" />
 // Renders every view from answers shaped like the API contract, through the store's own
 // loaders, to catch render errors and check the labels the UI must show.
 
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import ActivityPage from './ActivityPage'
 import AddTicketForm, { NewProjectFields } from './AddTicketForm'
-import App from './App'
+import App, { HeaderMore } from './App'
 import Board from './Board'
 import DescriptionField from './DescriptionField'
 import { KnowledgeFileEditor, editorKey } from './KnowledgeBases'
@@ -1009,5 +1011,108 @@ describe('the page "Memory flushes"', () => {
     } finally {
       leave()
     }
+  })
+})
+
+describe('phone layout', () => {
+  // read from disk: vitest hands every .css import to the test as an empty string, ?raw included
+  const phoneCss = readFileSync(new URL('./phone.css', import.meta.url), 'utf8')
+
+  /** The text before each top-level `{` of a stylesheet, and whatever lies outside every block. */
+  function topLevel(css: string): { preludes: string[]; outside: string } {
+    const src = css.replace(/\/\*[\s\S]*?\*\//g, '')
+    const preludes: string[] = []
+    let outside = ''
+    let depth = 0
+    let start = 0
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (depth === 0) preludes.push(src.slice(start, i).trim())
+        depth++
+      } else if (src[i] === '}') {
+        depth--
+        if (depth === 0) start = i + 1
+      } else if (depth === 0 && !/\s/.test(src[i])) {
+        outside += src[i]
+      }
+    }
+    // the preludes were counted as outside text too; drop them
+    for (const p of preludes) outside = outside.replace(p.replace(/\s/g, ''), '')
+    return { preludes, outside }
+  }
+
+  const classesIn = (html: string) => new Set([...html.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)))
+
+  it('keeps every rule inside a media query for phone widths or short screens', () => {
+    const { preludes, outside } = topLevel(phoneCss)
+    expect(outside).toBe('')
+    expect(preludes.length).toBeGreaterThan(0)
+    for (const prelude of preludes) {
+      expect(prelude).toMatch(/^@media /)
+      for (const query of prelude.slice('@media '.length).split(',')) {
+        expect(query).toMatch(/max-width: 640px|max-height: 500px/)
+      }
+    }
+  })
+
+  it('finds every class the stylesheet names on an element of some view', async () => {
+    openTicket(1)
+    openTask(3)
+    await Promise.all([loadTicketDetail(), loadTaskDetail(), loadKnowledge()])
+    const html = [
+      renderToStaticMarkup(<App />),
+      renderToStaticMarkup(<HeaderMore figures={boot.usage} users={boot.users} />),
+      renderToStaticMarkup(<TasksPage />),
+      renderToStaticMarkup(<SettingsPage />),
+      renderToStaticMarkup(<TicketDialog />),
+      renderToStaticMarkup(<TaskDialog />),
+    ].join('')
+    const shown = classesIn(html)
+    const named = new Set([...phoneCss.matchAll(/\.(ah-[a-z-]+)/g)].map((m) => m[1]))
+    expect(named.size).toBeGreaterThan(30)
+    expect([...named].filter((c) => !shown.has(c))).toEqual([])
+  })
+
+  it('puts a Usage button in the header, and the figures and the users in its panel', () => {
+    const header = /<header[\s\S]*?<\/header>/.exec(renderToStaticMarkup(<App />))?.[0] ?? ''
+    expect(header).toMatch(/<button[^>]*class="wb-ghost ah-usage-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="ah-header-more"[^>]*style="display:none/)
+    expect(renderToStaticMarkup(<App />)).not.toContain('id="ah-header-more"')
+    const panel = renderToStaticMarkup(<HeaderMore figures={boot.usage} users={boot.users} />)
+    expect(panel).toMatch(/^<div id="ah-header-more" class="ah-header-more" style="display:none/)
+    expect(text(panel)).toMatch(/Usage left Week\s+78%.*Fable week\s+63%/)
+    for (const name of ['Pablo', 'Data Scientist', 'Engineer', 'DevOps']) expect(panel).toContain(`aria-label="${name}"`)
+  })
+
+  it('makes only the task dialog fill the screen', async () => {
+    openTicket(1)
+    openTask(3)
+    await Promise.all([loadTicketDetail(), loadTaskDetail()])
+    const task = renderToStaticMarkup(<TaskDialog />)
+    expect(task).toMatch(/^<div class="ah-dialog-wrap ah-sheet-wrap"/)
+    expect(task).toMatch(/role="dialog"[^>]*class="wb-dark ah-sheet"/)
+    const others = [
+      renderToStaticMarkup(<TicketDialog />),
+      renderToStaticMarkup(<AddTicketForm stageId="backlog" onClose={() => {}} />),
+      renderToStaticMarkup(<NewTaskForm onClose={() => {}} />),
+    ]
+    for (const html of others) {
+      expect(html).toContain('class="ah-dialog-wrap"')
+      expect(html).not.toContain('ah-sheet')
+    }
+  })
+
+  it('gives the task row its cells and the card dialog its blocks the hooks of the phone layout', async () => {
+    const rows = renderToStaticMarkup(<TasksPage />).match(/<div role="button"[\s\S]*?<\/svg><\/div>/g) ?? []
+    expect(rows.length).toBeGreaterThan(0)
+    for (const cls of ['ah-task-row', 'ah-task-status', 'ah-task-title', 'ah-task-model', 'ah-task-timer', 'ah-task-tokens', 'ah-task-stop']) {
+      for (const row of rows) expect(row).toContain(cls)
+    }
+    for (const row of rows) expect(row).toMatch(/<svg class="ah-wide-only"[^>]*><path[^>]*><\/path><\/svg><\/div>$/) // the chevron
+    openTicket(1)
+    await loadTicketDetail()
+    const card = renderToStaticMarkup(<TicketDialog />)
+    expect(card).toMatch(/<div class="ah-ticket-body"[^>]*><div class="ah-ticket-main"/)
+    expect(card).toContain('<aside class="ah-ticket-side"')
+    expect(card).toContain('<section class="ah-ticket-comments"')
   })
 })
