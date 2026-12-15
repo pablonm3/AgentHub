@@ -81,7 +81,6 @@ export default function App() {
         </nav>
         <div className="ah-header-side" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, padding: '12px 0' }}>
           {s.boot && <UsageLeft figures={s.boot.usage} className="ah-wide-only" />}
-          {/* shown on a phone only (phone.css) */}
           <button
             type="button"
             className="wb-ghost ah-usage-toggle"
