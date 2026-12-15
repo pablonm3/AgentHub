@@ -27,7 +27,7 @@
   .ah-settings > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
   .ah-wide-only { display: none !important }
   .ah-usage-toggle { display: inline-flex !important }
-  .ah-header-more { display: flex !important }
+  .ah-usage-panel { display: flex !important }
 
   /* the page behind an open dialog stays where it was */
   html:has(.ah-dialog-wrap) { overflow: hidden }
@@ -54,6 +54,8 @@
 
   /* card dialog: one column, the side block before the comments */
   .ah-ticket-body { flex-direction: column; flex-wrap: nowrap !important }
+  /* display: contents lifts the description and the comments out of .ah-ticket-main, so the side block
+     (order 1) comes after the description (order 0) and before the comments (order 2) */
   .ah-ticket-main { display: contents !important }
   .ah-ticket-side { order: 1; flex: 0 0 auto !important }
   .ah-ticket-comments { order: 2 }

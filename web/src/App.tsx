@@ -17,9 +17,8 @@ import { Avatar, BellIcon, BoardIcon, Button, Dialog, ErrorBoundary, GearIcon, T
 export default function App() {
   const s = useAppState()
   useEffect(() => startLive(), [])
-  // the panel with the usage figures and the users, which on a phone take the header's place
-  const [moreOpen, setMoreOpen] = useState(false)
-  useEffect(() => setMoreOpen(false), [s.tab])
+  const [usagePanelOpen, setUsagePanelOpen] = useState(false)
+  useEffect(() => setUsagePanelOpen(false), [s.tab])
 
   const waiting = s.tasks.filter(waitsOnPablo).length
 
@@ -86,26 +85,26 @@ export default function App() {
           <button
             type="button"
             className="wb-ghost ah-usage-toggle"
-            aria-expanded={moreOpen}
-            aria-controls={HEADER_MORE_ID}
-            onClick={() => setMoreOpen((open) => !open)}
+            aria-expanded={usagePanelOpen}
+            aria-controls={USAGE_PANEL_ID}
+            onClick={() => setUsagePanelOpen((open) => !open)}
             style={{
-              display: 'none',
+              display: 'none', // hidden on the desktop; phone.css shows it (.ah-usage-toggle)
               alignItems: 'center',
               gap: 6,
               minHeight: 40,
               padding: '0 12px',
-              border: `1px solid ${moreOpen ? color.accent : color.line}`,
+              border: `1px solid ${usagePanelOpen ? color.accent : color.line}`,
               borderRadius: 9,
-              background: moreOpen ? color.accentSoft : color.surface,
-              color: moreOpen ? color.accentInk : color.ink2,
+              background: usagePanelOpen ? color.accentSoft : color.surface,
+              color: usagePanelOpen ? color.accentInk : color.ink2,
               fontSize: 13,
               fontWeight: 600,
               whiteSpace: 'nowrap',
             }}
           >
             Usage
-            <span aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
+            <span aria-hidden="true">{usagePanelOpen ? '▴' : '▾'}</span>
           </button>
           <button
             type="button"
@@ -132,7 +131,7 @@ export default function App() {
           <UserAvatars users={s.boot?.users ?? []} className="ah-wide-only" />
         </div>
       </header>
-      {moreOpen && s.boot && <HeaderMore figures={s.boot.usage} users={s.boot.users} />}
+      {usagePanelOpen && s.boot && <UsagePanel figures={s.boot.usage} users={s.boot.users} />}
 
       {s.offline && s.boot && (
         <div role="status" style={{ padding: '8px 24px', background: color.warnSoft, color: color.warnInk, fontSize: 13, fontWeight: 600 }}>
@@ -182,16 +181,16 @@ export default function App() {
 const USAGE_TITLE =
   'The share of each limit of the Claude account still unused, as last reported by an AI turn or a harness step'
 
-const HEADER_MORE_ID = 'ah-header-more'
+const USAGE_PANEL_ID = 'ah-usage-panel'
 
 /** On a phone, the usage figures and the users under the header, opened by the "Usage" button. */
-export function HeaderMore({ figures, users }: { figures: UsageFigure[] | undefined; users: User[] }) {
+export function UsagePanel({ figures, users }: { figures: UsageFigure[] | undefined; users: User[] }) {
   return (
     <div
-      id={HEADER_MORE_ID}
-      className="ah-header-more"
+      id={USAGE_PANEL_ID}
+      className="ah-usage-panel"
       style={{
-        display: 'none',
+        display: 'none', // hidden on the desktop; phone.css shows it (.ah-usage-panel)
         flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',

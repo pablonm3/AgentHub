@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import ActivityPage from './ActivityPage'
 import AddTicketForm, { NewProjectFields } from './AddTicketForm'
-import App, { HeaderMore } from './App'
+import App, { UsagePanel } from './App'
 import Board from './Board'
 import DescriptionField from './DescriptionField'
 import { KnowledgeFileEditor, editorKey } from './KnowledgeBases'
@@ -1061,7 +1061,7 @@ describe('phone layout', () => {
     await Promise.all([loadTicketDetail(), loadTaskDetail(), loadKnowledge()])
     const html = [
       renderToStaticMarkup(<App />),
-      renderToStaticMarkup(<HeaderMore figures={boot.usage} users={boot.users} />),
+      renderToStaticMarkup(<UsagePanel figures={boot.usage} users={boot.users} />),
       renderToStaticMarkup(<TasksPage />),
       renderToStaticMarkup(<SettingsPage />),
       renderToStaticMarkup(<TicketDialog />),
@@ -1075,10 +1075,10 @@ describe('phone layout', () => {
 
   it('puts a Usage button in the header, and the figures and the users in its panel', () => {
     const header = /<header[\s\S]*?<\/header>/.exec(renderToStaticMarkup(<App />))?.[0] ?? ''
-    expect(header).toMatch(/<button[^>]*class="wb-ghost ah-usage-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="ah-header-more"[^>]*style="display:none/)
-    expect(renderToStaticMarkup(<App />)).not.toContain('id="ah-header-more"')
-    const panel = renderToStaticMarkup(<HeaderMore figures={boot.usage} users={boot.users} />)
-    expect(panel).toMatch(/^<div id="ah-header-more" class="ah-header-more" style="display:none/)
+    expect(header).toMatch(/<button[^>]*class="wb-ghost ah-usage-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="ah-usage-panel"[^>]*style="display:none/)
+    expect(renderToStaticMarkup(<App />)).not.toContain('id="ah-usage-panel"')
+    const panel = renderToStaticMarkup(<UsagePanel figures={boot.usage} users={boot.users} />)
+    expect(panel).toMatch(/^<div id="ah-usage-panel" class="ah-usage-panel" style="display:none/)
     expect(text(panel)).toMatch(/Usage left Week\s+78%.*Fable week\s+63%/)
     for (const name of ['Pablo', 'Data Scientist', 'Engineer', 'DevOps']) expect(panel).toContain(`aria-label="${name}"`)
   })
