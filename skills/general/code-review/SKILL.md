@@ -118,6 +118,7 @@ Answer these five questions for every unit test the diff adds, whatever its suit
 **Findings.** A finding from a failing answer has severity `High` and category `unit tests`. Its title names the test, and it states one action: `remove` (the test would protect no rule even after a change) or `change`, with what to change; for question 4 that includes the production change to undo.
 - One finding per added test with a failing answer, listing every question the test fails with the evidence for each. Never one finding per question.
 - Question 2 is failed by a rule, so it is reported once per rule, naming the missing case. A rule with one added test: in that test's finding. A rule with several added tests: one finding for the rule, naming those tests; a test of that rule that also fails another question keeps its own finding, which names question 2 and refers to the rule's finding.
+  Example: `test_a` and `test_b` protect rule R, which has no invalid-input case, and `test_b` also has a generic name → one finding `R: fails question 2 (test_a, test_b)` and one finding `test_b: fails question 3`, which says that question 2 is in the finding of R.
 - A test with no failing answer gets no finding from this block. A test-quality problem that none of the five questions covers (a redundant test, a test of a trivial constant) is reported under the criteria above, at the severity the shared definitions give it.
 
 ### Frontend compatibility
