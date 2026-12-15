@@ -33,7 +33,7 @@
   html:has(.ah-dialog-wrap) { overflow: hidden }
   .ah-dialog-wrap { overscroll-behavior: contain }
 
-  /* task dialog: head and message box */
+  /* task dialog: head and message box (their sizing in the sheet is in the block below, which also covers a phone held sideways) */
   .ah-task-head { padding: 8px 8px 8px 12px !important }
   .ah-task-key { order: 3; flex: 1 1 100% }
   .ah-msg { padding: 8px 8px 8px 12px !important }
