@@ -438,7 +438,7 @@ function shownAddress(): string {
   return `/#${state.tab}`
 }
 
-/** Puts that address in the browser; no history entry is added. */
+/** Writes `shownAddress()` into the browser's address bar without adding a history entry. */
 function writeAddress(): void {
   if (typeof history !== 'undefined') history.replaceState(null, '', shownAddress())
 }
