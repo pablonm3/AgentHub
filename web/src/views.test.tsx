@@ -1018,41 +1018,74 @@ describe('phone layout', () => {
   // read from disk: vitest hands every .css import to the test as an empty string, ?raw included
   const phoneCss = readFileSync(new URL('./phone.css', import.meta.url), 'utf8')
 
-  /** The text before each top-level `{` of a stylesheet, and whatever lies outside every block. */
-  function topLevel(css: string): { preludes: string[]; outside: string } {
+  /** Each top-level block of a stylesheet (the text before its `{` and the text inside it), and whatever lies outside every block. */
+  function topLevel(css: string): { blocks: { prelude: string; body: string }[]; outside: string } {
     const src = css.replace(/\/\*[\s\S]*?\*\//g, '')
-    const preludes: string[] = []
+    const blocks: { prelude: string; body: string }[] = []
     let outside = ''
     let depth = 0
     let start = 0
+    let bodyStart = 0
     for (let i = 0; i < src.length; i++) {
       if (src[i] === '{') {
-        if (depth === 0) preludes.push(src.slice(start, i).trim())
+        if (depth === 0) {
+          blocks.push({ prelude: src.slice(start, i).trim(), body: '' })
+          bodyStart = i + 1
+        }
         depth++
       } else if (src[i] === '}') {
         depth--
-        if (depth === 0) start = i + 1
+        if (depth === 0) {
+          blocks[blocks.length - 1].body = src.slice(bodyStart, i)
+          start = i + 1
+        }
       } else if (depth === 0 && !/\s/.test(src[i])) {
         outside += src[i]
       }
     }
     // the preludes were counted as outside text too; drop them
-    for (const p of preludes) outside = outside.replace(p.replace(/\s/g, ''), '')
-    return { preludes, outside }
+    for (const { prelude } of blocks) outside = outside.replace(prelude.replace(/\s/g, ''), '')
+    return { blocks, outside }
   }
+
+  /** The declarations of the rule whose whole selector is `selector`, in the body of a block. */
+  function declarations(body: string, selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(body)?.[1] ?? ''
+  }
+
+  const blockFor = (query: string) => topLevel(phoneCss).blocks.find((b) => b.prelude === `@media ${query}`)?.body ?? ''
 
   const classesIn = (html: string) => new Set([...html.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)))
 
   it('keeps every rule inside a media query for phone widths or short screens', () => {
-    const { preludes, outside } = topLevel(phoneCss)
+    const { blocks, outside } = topLevel(phoneCss)
     expect(outside).toBe('')
-    expect(preludes.length).toBeGreaterThan(0)
-    for (const prelude of preludes) {
+    expect(blocks.length).toBeGreaterThan(0)
+    for (const { prelude } of blocks) {
       expect(prelude).toMatch(/^@media /)
       for (const query of prelude.slice('@media '.length).split(',')) {
-        expect(query).toMatch(/max-width: 640px|max-height: 500px/)
+        expect(query.trim()).toMatch(/^\((max-width: 640px|max-height: 500px)\)$/)
       }
     }
+  })
+
+  it('makes the task dialog exactly as tall as the screen, with a head that scrolls inside itself', () => {
+    const shortScreen = blockFor('(max-width: 640px), (max-height: 500px)')
+    const sheet = declarations(shortScreen, '.ah-sheet')
+    expect(sheet).toMatch(/(^|;)\s*height: 100dvh/)
+    expect(sheet).not.toMatch(/min-height/)
+    expect(declarations(shortScreen, '.ah-task-head')).toMatch(/overflow-y: auto/)
+    expect(declarations(shortScreen, '.ah-msg')).toMatch(/flex: 0 0 auto/)
+  })
+
+  it('puts the pencil of a task row at the end of the title line on a phone', () => {
+    const phone = blockFor('(max-width: 640px)')
+    expect(declarations(phone, '.ah-task-title .ah-editable')).toMatch(/display: flex !important/)
+    expect(declarations(phone, '.ah-task-title .ah-pencil')).toMatch(/margin-left: auto/)
+    const titles = renderToStaticMarkup(<TasksPage />).match(/<span class="ah-task-title"[\s\S]*?<\/button>/g) ?? []
+    expect(titles.length).toBeGreaterThan(0)
+    for (const title of titles) expect(title).toMatch(/<span class="ah-editable"[\s\S]*class="wb-ghost ah-pencil"/)
   })
 
   it('finds every class the stylesheet names on an element of some view', async () => {

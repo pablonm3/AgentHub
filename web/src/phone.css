@@ -51,6 +51,9 @@
   .ah-task-stop:empty { display: none !important }
   .ah-task-tokens { order: 6; flex: 1 1 100% !important }
   .ah-tokens { flex-wrap: wrap }
+  /* the title's pencil at the row's right end, so a tap in the middle of the row opens the task */
+  .ah-task-title .ah-editable { display: flex !important; width: 100% }
+  .ah-task-title .ah-pencil { margin-left: auto }
 
   /* card dialog: one column, the side block before the comments */
   .ah-ticket-body { flex-direction: column; flex-wrap: nowrap !important }
@@ -72,8 +75,12 @@
   /* a long word breaks where it would overflow (the title of an archived task, the parent's title on a task row) */
   .ah-app { overflow-wrap: break-word }
 
-  /* the task dialog fills the screen */
+  /* the task dialog is exactly as tall as the screen, so the wrapper has nothing to scroll and the
+     field's autofocus cannot push the head off the top: the message box keeps its height, the chat
+     keeps at least 120 px, and a head with more lines than fit shrinks and scrolls inside itself */
   .ah-sheet-wrap { padding: 0 !important }
-  .ah-sheet { max-width: none !important; min-height: 100vh; min-height: 100dvh; border-radius: 0 !important }
+  .ah-sheet { max-width: none !important; height: 100vh; height: 100dvh; border-radius: 0 !important }
+  .ah-task-head { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
   .ah-chat { flex: 1 1 0; height: auto !important; min-height: 120px !important }
+  .ah-msg { flex: 0 0 auto }
 }

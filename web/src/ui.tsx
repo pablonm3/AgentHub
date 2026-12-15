@@ -553,7 +553,7 @@ export function EditableTitle({
     )
   }
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+    <span className="ah-editable" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
       <span
         style={{
           minWidth: 0,
