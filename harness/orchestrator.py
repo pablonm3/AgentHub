@@ -19,6 +19,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from . import run_telemetry
 from . import worktree as wt
 from .claude_runner import (
     StepResult,
@@ -55,7 +56,7 @@ from .paths import Layout
 from .render import render
 from .runlog import write_log
 from .services import ServiceDown, Services
-from .state import State, now_iso
+from .state import State, iso_of_epoch, now_iso
 from .tickets import load_ticket
 
 # Re-entry after a question chat, by which artifact got a new version (spec 5.7 table).
@@ -177,6 +178,7 @@ class Orchestrator:
         self.settings_file = self.log_dir / "step_settings.json"
         self.chat_settings_file = self.log_dir / "chat_settings.json"
         self.services = Services(layout.services, manifest.services_of(self.project), holder=state.run_id)
+        self._send_failure_said = False  # a failed send of the run's spans is reported once per process
 
     def _write_settings(self) -> None:
         """The Claude Code settings of the run's steps and chats; written by start and resume, so that
@@ -251,6 +253,8 @@ class Orchestrator:
         print(f"run {rid} created · {layout.rel(run_dir)}")
         orch._check_collector()
         orch._step2_prepare_worktree()
+        # the caller does not go on to run() when step 2 paused the run
+        orch._send_run_telemetry()
         return orch
 
     @classmethod
@@ -265,18 +269,21 @@ class Orchestrator:
         orch._write_settings()
         print(f"resuming {run_id} at step {state.current} (was {state.status})")
         # an execution still marked running was interrupted; the step continues its session when it
-        # can (spec 5.8) and otherwise runs again as the next _v<k>
+        # can (spec 5.8) and otherwise runs again as the next _v<k>. It ended when the run stopped, so
+        # the time it sat stopped is not counted as its working time.
         for exe in state["executions"]:
             if exe.get("status") == "running":
                 exe["status"] = "interrupted"
-                exe["ended"] = exe.get("ended") or now_iso()
+                exe["ended"] = exe.get("ended") or state.stopped_at() or now_iso()
                 state.step(exe["step"])["status"] = "failed"
         if not state.get("pending_chat"):
-            state["status"] = "running"
+            state.resume_run()
             state["error"] = None
         state.save()
         orch._check_collector()
-        if state.current == "2":
+        # a pending step-2 question re-runs step 2 from _resume_pending_chat, once its answer and its
+        # `resumed` event are recorded
+        if state.current == "2" and not state.get("pending_chat"):
             orch._step2_prepare_worktree()
         return orch
 
@@ -299,7 +306,7 @@ class Orchestrator:
                 st.save()
                 self._release_services()
                 return
-            ok, failing, tail = wt.run_setup(self.worktree, self.project.setup, setup_log)
+            ok, failing, tail = wt.run_setup(self.worktree, self.project.setup, setup_log, record=exe.setdefault("setup", []))
             if ok:
                 break
             print(f"setup failed: {failing}\n{tail}")
@@ -348,19 +355,21 @@ class Orchestrator:
                 else:
                     self._run_ai_step(step)
                 st.save()
+                self._send_run_telemetry()
         except RunError as e:
             st.finish("failed", str(e))
             st.save()
             print(f"✖ run failed: {e}")
         except KeyboardInterrupt:
             if st.status == "running":
-                st["status"] = "paused"
+                st.pause("interrupted")
                 st["pending_chat"] = None
                 st.save()
                 print("\ninterrupted; `agenthub-harness resume` continues the current step")
         finally:
             self._release_services()
             st.save()
+            self._send_run_telemetry()
             self._write_run_log()
         return st.status
 
@@ -572,7 +581,7 @@ class Orchestrator:
             st.save()
 
             if res.rate_limited:
-                go_on = self._may_continue(exe) and self._wait_for_limit(step, res.rate_limit_resets_at)
+                go_on = self._may_continue(exe) and self._wait_for_limit(step, exe, res.rate_limit_resets_at)
             elif res.ok:
                 # ended normally without its output: ask its session for it, once per execution
                 go_on = self._may_continue(exe) and not exe.get("asked_for_output")
@@ -592,9 +601,10 @@ class Orchestrator:
             prompt = self._continue(step, exe, outputs)
             st.save()
 
-    def _wait_for_limit(self, step: Step, resets_at: int | None) -> bool:
+    def _wait_for_limit(self, step: Step, exe: dict, resets_at: int | None) -> bool:
         """Sleep until the usage limit resets. False when the run does not wait: `on_rate_limit`
-        is `pause`, or the reset is further away than RATE_LIMIT_MAX_WAIT_S."""
+        is `pause`, or the reset is further away than RATE_LIMIT_MAX_WAIT_S. The wait is kept on
+        the execution (`limit_waits`), with its start and its end."""
         st = self.state
         if self._default("on_rate_limit") != "wait":
             return False
@@ -607,12 +617,15 @@ class Orchestrator:
         print(f"⏳ {message}")
         notify(f"harness · {st.run_id}", message)
         st["limit_wait"] = {"step": step.id, "until": until}
+        wait = {"started": now_iso(), "ended": None, "until": iso_of_epoch(until)}
+        exe.setdefault("limit_waits", []).append(wait)
         st.save()
         self._release_services()
         try:
             _sleep_until(until)
         finally:
             st["limit_wait"] = None
+            wait["ended"] = now_iso()
             st.save()
         self._check_collector(quiet=True)
         try:
@@ -834,10 +847,12 @@ class Orchestrator:
         }
         st["pending_chat"] = pending
         if kind != "gate":
+            # a gate's wait is in `gates`
             st["waiting_on_human"] = asking_step
+            st.question_asked(pending)
         if self.defaults.get("on_question") == "pause":
             self._write_question_file(decision_path, pending)
-            st["status"] = "paused"
+            st.pause(kind)
             st.save()
             print(
                 f"⏸ paused: {reason}. Question recorded in {self.layout.rel(decision_path)}: record the answer there "
@@ -845,7 +860,14 @@ class Orchestrator:
                 + (" with the gate released by AgentHub." if kind == "gate" else ".")
             )
             return ChatOutcome(paused=True)
-        return self._open_chat(pending)
+        outcome = self._open_chat(pending)
+        self._release_question(pending, outcome)
+        return outcome
+
+    def _release_question(self, pending: dict, outcome: ChatOutcome) -> None:
+        """The run goes on past a question: its wait ends here. A gate's wait ends in `gate_released`."""
+        if pending["kind"] != "gate" and not outcome.paused:
+            self.state.question_released()
 
     def _resume_pending_chat(self) -> None:
         """Route a paused run from the answer in its decision file.
@@ -863,13 +885,14 @@ class Orchestrator:
         if not recorded and self._default("on_question") == "pause":
             print(f"   no answer recorded in {pending['decision_file']} (`answered: true`); the run stays paused")
             return
-        self.state["status"] = "running"
+        self.state.resume_run()
         if recorded:
             # the human answered outside a chat (an interface session filled in the decision file)
             print(f"   answer already recorded in {pending['decision_file']}; no chat opened")
             outcome = self._chat_outcome(pending)
         else:
             outcome = self._open_chat(pending)
+        self._release_question(pending, outcome)
         if pending["kind"] == "gate":
             if not outcome.paused:
                 self._route_after_gate(self.wf.step(pending["step"]), outcome)
@@ -951,7 +974,7 @@ class Orchestrator:
             return ChatOutcome(next_step=pending["step"], inject_answer=answer_text, changed=changed)
         # nothing written and no answer: pause
         st["pending_chat"] = pending
-        st["status"] = "paused"
+        st.pause(pending["kind"])
         print("   the chat ended without a decision; run paused. `agenthub-harness resume` reopens the same question.")
         return ChatOutcome(paused=True)
 
@@ -1336,6 +1359,7 @@ class Orchestrator:
                 "step": step.id if step else "chat",
                 "skill": (step.skill if step else "chat") or "chat",
                 "iteration": str(st["iteration"]),
+                "execution": str(k),
                 "workflow": st["workflow"],
                 "project": st["project"],
             }
@@ -1376,6 +1400,29 @@ class Orchestrator:
         if tel.get("active"):
             tel.update({"active": False, "since_step": step_id, "reason": "collector stopped answering"})
             print(f"⚠ telemetry: collector not answering from step {step_id} on; data from here is lost")
+
+    def _send_run_telemetry(self) -> None:
+        """Post the spans of the run that are settled and not sent yet (run_telemetry), and keep their keys.
+
+        Tried whatever `telemetry.active` says, which a port probe set before the last AI step: a
+        refused connection costs about a millisecond, and a collector that came up since then gets
+        the run so far. A failed send changes nothing in the run and is tried again at the next call.
+        """
+        if not self.obs.sends():
+            return
+        st = self.state
+        tel = st.data.setdefault("telemetry", {})
+        sent = tel.setdefault("sent", [])
+        try:
+            keys = run_telemetry.send(st.data, self.obs.traces_url(), skip=set(sent), settled_only=True, timeout=2)
+        except Exception as e:  # whatever goes wrong, telemetry never stops or fails a run
+            if tel.get("active") and not self._send_failure_said:
+                self._send_failure_said = True
+                print(f"⚠ telemetry: the run's spans were not sent ({e}); `agenthub-harness obs send {st.run_id}` sends them later")
+            return
+        if keys:
+            sent.extend(keys)
+            st.save()
 
     def _print_status(self) -> None:
         if not self.quiet:

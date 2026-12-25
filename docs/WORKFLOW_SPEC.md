@@ -343,6 +343,22 @@ A thin Python orchestrator owns the graph, loaded from `workflows/<workflow-name
 }
 ```
 
+Besides `steps`, the file keeps one entry per execution in `executions` (step, skill, iteration, `k`, start, end, status, outcome, `cost_usd`, `num_turns`, `commits`, `session_id`, `waited_s`, `attempts`), every gate visit in `gates` (`reached`, `released`), and the records the run's trace is built from (5.6). A file written before these existed lacks them, and every reader takes them as empty:
+
+```json
+"events":    [{"event": "paused", "at": "…Z", "step": "7", "cause": "gate"}],
+"questions": [{"step": "4", "kind": "question", "reason": "…", "decision_file": "runs/…_v1.md", "asked": "…Z", "released": "…Z"}],
+"telemetry": {"active": true, "since_step": null, "reason": null, "sent": ["run", "exe:2:1"]},
+"executions[i].setup":       [{"command": "uv sync", "started": "…Z", "duration_s": 12.345, "exit_code": 0}],
+"executions[i].limit_waits": [{"started": "…Z", "ended": "…Z", "until": "…Z"}]
+```
+
+- `events`: `started`, `paused` (with its `cause`: the question's kind, or `interrupted` for Ctrl-C), `resumed`, `failed` (with `status`, `failed` or `blocked`, and `error`), `done`.
+- `questions`: every question but a gate's, from the time it was asked to the time the run went on past it.
+- `setup`: one entry per command of the project's setup list that ran in that step 2 execution, in order. Each pass stops at its failed command; a pass re-run after the setup chat is answered (`on_question: chat`) appends to the same list, while a resume after a pause runs step 2 again as a new execution.
+- `limit_waits`: each sleep for the account's usage limit within that execution.
+- `telemetry.sent`: the keys of the spans the collector took during the run, so none is sent twice.
+
 ### 5.3 Console rendering
 
 `agenthub-harness status <run-id>`, also printed before every step:
@@ -522,7 +538,7 @@ OTEL_LOGS_EXPORTER=otlp
 OTEL_TRACES_EXPORTER=otlp
 OTEL_EXPORTER_OTLP_PROTOCOL=grpc
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
-OTEL_RESOURCE_ATTRIBUTES=run_id={run_id},feature={feature},run_n={n},step={step},skill={skill},iteration={k},workflow={workflow},project={project},app=agenthub[,task_id={task},ai_user={user}]
+OTEL_RESOURCE_ATTRIBUTES=run_id={run_id},feature={feature},run_n={n},step={step},skill={skill},iteration={iteration},execution={k},workflow={workflow},project={project},app=agenthub[,task_id={task},ai_user={user}]
 
 # content: everything stays on this machine, so the opt-in flags are on
 OTEL_LOG_USER_PROMPTS=1                     # prompt text on the interaction span and user_prompt event
@@ -533,7 +549,22 @@ CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH=262144  # per-attribute cap, default 61440
 # OTEL_LOG_RAW_API_BODIES stays off: each request body carries the whole conversation so far
 ```
 
-The resource attributes make every metric, log and span sliceable by run, step, skill, loop iteration and workflow version. `app` is always `agenthub`; `task_id` and `ai_user` are added when `AGENTHUB_TASK_ID` and `AGENTHUB_AI_USER` are set, that is for a run an AgentHub task started.
+The resource attributes make every metric, log and span sliceable by run, step, skill, loop iteration, execution and workflow version. `execution` is `k` of the step's execution in `state.json`, so two executions of one step in one iteration differ in it (a chat gets 0). `app` is always `agenthub`; `task_id` and `ai_user` are added when `AGENTHUB_TASK_ID` and `AGENTHUB_AI_USER` are set, that is for a run an AgentHub task started.
+
+**What the orchestrator sends itself.** Claude Code sees only its own sessions. The orchestrator sends the rest as one trace per run, built from `state.json` alone (`harness/run_telemetry.py`) and posted as OTLP JSON over HTTP to the collector's `OTLP_HTTP_PORT` (`/v1/traces`; `harness/otlp.py`, standard library only). The spans have `service.name = agenthub-harness`, the resource attributes above (`step`, `skill`, `iteration`, `execution` on what belongs to one execution), and their own values as `harness.*` attributes; `harness.kind` says which of these a span is:
+
+| kind | from `state.json` | values |
+|---|---|---|
+| `run_event` | `events`; the root of the trace is the zero-length `started` event | `harness.event`, `harness.status`, `harness.error`, `harness.cause` |
+| `execution` | every execution with an end, steps 2, 18 and 18b included; not the `k: 0` execution of a gate | `harness.status`, `harness.outcome`, `harness.cost_usd`, `harness.num_turns`, `harness.commits`, `session.id`, `harness.waited_s`, `harness.active_s` |
+| `setup_command` | `setup` of a step 2 execution, under it | `harness.command`, `harness.exit_code` |
+| `limit_wait` | `limit_waits` of an execution, under it | `harness.wait = limit` |
+| `gate`, `question` | each released gate visit, each answered question | `harness.wait = human` |
+| `stopped` | from a `failed` or interrupted run to the `resumed` event after it | `harness.wait = human` |
+
+Every span carries `harness.duration_s`. A run's cost is the sum of `harness.cost_usd`, the figure each session reported in its result. A step's own Claude trace is found by its `session.id`; the two are not nested. Ids are hashes of the run id, its start time and the span's key (`exe:4:1`, `gate:7:0`), so a run sent again is the same trace with the same spans. A file written before the run events, waits and setup timings were recorded gives its executions, gate visits and its first and final events only (`harness.stopped_s` then holds `waited_s`, whose kind cannot be told).
+
+The orchestrator sends after step 2, after every step and when its process exits: the spans not in `telemetry.sent` yet. An execution `resume` would continue in its own session is held back until it is settled, so that it is sent once with its final end and cost. A send that fails is tried again at the next one; it never stops or delays the run beyond a 2-second timeout. `HARNESS_NO_TELEMETRY=1` (the tests, AgentHub's fake mode) and `observability: off` send nothing.
 
 **Traces.** Each step produces one root span per prompt with child spans for every model request (model, tokens, time to first token, stop reason, retries) and every tool call (tool, duration, permission wait, success). With the content flags above, SigNoz also holds the prompt, the model's text, tool inputs and tool outputs, within the per-attribute cap. That makes the `obs-query` skill able to answer "what did build-context conclude" and not only "how long did it take". It is still not the full record: tool inputs are cut at 512 characters per value, long outputs at the cap, thinking blocks are never exported, the exact request the model saw (system prompt, skill text, history) is only in the raw-body export which stays off, and anything emitted while the collector is down is lost. Ordering is not a gap: spans carry parent ids and timestamps, events carry a sequence number, and both carry the tool-use id, so the order of a step is reconstructable in SigNoz; the transcript just has it in one file. The transcript in `runs/<run-id>/log/` remains the complete record (section 8). Claude Code does not pass `OTEL_*` to subprocesses started from its Bash tool, so the project's own runs (app, evals) are not covered here; their cost is captured by the run-cost section (4.6). The run log therefore carries two costs per step: harness-side (from telemetry) and project-side (from 4.6).
 
@@ -541,7 +572,7 @@ The resource attributes make every metric, log and span sliceable by run, step, 
 
 ```
 observability/otel.env       (code root) the Claude Code variables above, content flags included (no per-step attrs)
-<private root>/.env          OTLP_GRPC_PORT (default 4317), SIGNOZ_UI_PORT, SIGNOZ_API_KEY for the MCP server; never in the public repo
+<private root>/.env          OTLP_GRPC_PORT (default 4317), OTLP_HTTP_PORT (default 4318, the orchestrator's own spans), SIGNOZ_UI_PORT, SIGNOZ_API_KEY for the MCP server; never in the public repo
 ```
 
 **Lifecycle:**
@@ -549,13 +580,14 @@ observability/otel.env       (code root) the Claude Code variables above, conten
 - `agenthub-harness run` and `resume`: probe the collector port, from `OTLP_GRPC_PORT` in `<private root>/.env` (falling back to `observability/.env` of the code root; default 4317). When it answers, every step gets the OTEL variables; when it does not, the run continues without telemetry. Nothing is started or stopped while the run waits on the human or when it ends.
 - `harness.yaml: observability: external | off`. Default `external`; the older values `required` and `optional` are read as `external`. `off` skips the probe.
 - `agenthub-harness obs status | mcp-config`: whether the collector and the UI answer; the MCP server registration to add to Claude Code.
-- Data emitted while the collector is down is lost (Claude Code has no disk buffer). The run log header records whether telemetry was active, so a gap in the dashboards is a known gap.
+- `agenthub-harness obs send <run-id>` and `obs send --all`: send one run, or every run in `runs/` of the data root (archived runs are not read), from its `state.json` alone, all its spans each time. It prints `sent <run-id>: <n> spans`, or for `--all` `sent <m> of <t> runs` and the runs it could not send; it writes nothing. A run copied from another machine is sent by pointing `HARNESS_DATA_ROOT` at the folder that holds its `runs/`.
+- Data Claude Code emits while the collector is down is lost (it has no disk buffer); the orchestrator's own spans are not, since `obs send` rebuilds them from `state.json`. The run log header records whether telemetry was active, so a gap in the dashboards is a known gap.
 - **Warning when telemetry is off.** Visible in three places: a console line at run start saying telemetry is off and why (collector not answering, or off in `harness.yaml`); the header of `agenthub-harness status` (`telemetry: off`) so a run inspected later still shows it; and the run log header. The orchestrator probes the collector before every step, so if the collector stops answering mid-run it warns again and `state.json` records from which step onward telemetry was missing (`telemetry: {active: false, since_step: "13"}`), which the run log repeats.
 
 **Asking questions about the data:** via the official SigNoz MCP server (`github.com/SigNoz/signoz-mcp-server`), which exposes tools to search traces, aggregate logs, query metrics and run raw Query Builder queries. Reading is request/response initiated by the model, which is what MCP is for (unlike sending telemetry, which is a background push).
 
 - The MCP server is registered in Claude Code (`claude mcp add-json`, config from `agenthub-harness obs mcp-config`), pointed at the local instance, authenticated with an API key created in SigNoz (Settings → API Keys) and stored in `<private root>/.env`. Pin the MCP server version: tool names have changed between releases.
-- One general skill, `obs-query`, knows the harness attribute names (`run_id`, `feature`, `step`, `skill`, `iteration`, `workflow`, `app`, `task_id`, `ai_user`) and translates questions such as "what did `filter-recovery_2` cost per step" or "which step fails most across `feature-v1` runs" into queries. It checks the collector first and says so when it is down; it never starts anything.
+- One general skill, `obs-query`, knows the harness attribute names (`run_id`, `feature`, `step`, `skill`, `iteration`, `execution`, `workflow`, `app`, `task_id`, `ai_user`, and the orchestrator's `harness.*` span attributes) and translates questions such as "what did `filter-recovery_2` cost per step" or "which step fails most across `feature-v1` runs" into queries. It checks the collector first and says so when it is down; it never starts anything.
 
 **Dashboards to build first** (in the SigNoz UI; the copy imports none): cost and tokens per run; cost per step and per skill; harness duration vs project-side duration per step; failures and loop iterations per workflow version; tool-call counts per skill.
 
@@ -671,7 +703,7 @@ Tickets reference the project by name in their frontmatter (`project: <name>`); 
 
 1. `git fetch` in `worktrees/<project>/.base/`, then `git worktree add worktrees/<project>/<feature>_<n> -b <feature>_<n> origin/<base_branch>`.
 2. `link_worktree` (6.1): skill links and the `CLAUDE.md` imports.
-3. Brings up the project's services (6.4), then runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
+3. Brings up the project's services (6.4), then runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, once the answer is recorded in the decision file, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
 
 The `setup` list is the machine-readable version of what the AGENTS.md says in prose under "how to obtain secrets and config" and "how to run the project": the orchestrator runs the list, the model reads the prose. They must agree; `improve-harness` flags it when a run's build-context had to discover a setup step the list lacks.
 

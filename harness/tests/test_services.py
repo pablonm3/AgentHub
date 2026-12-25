@@ -346,7 +346,7 @@ def test_a_service_down_at_the_start_pauses_the_run_before_the_setup_list(root, 
     # Constraint: the setup list of a new worktree runs only once the project's services are up.
     # Input: the service cannot start when the run begins; then it is repaired, the answer recorded, the run resumed
     # Expected output: paused at step 2 on a `service` question with the setup list not run; after the resume
-    #                  the setup list has passed and the run is at GATE 1
+    #                  the setup list has passed, in one new execution of step 2, and the run is at GATE 1
     broken = root.parent / "broken"
     broken.touch()
     st = _start(root)
@@ -359,6 +359,7 @@ def test_a_service_down_at_the_start_pauses_the_run_before_the_setup_list(root, 
     st = _answer_and_resume(root, monkeypatch, st)
     assert (st.status, st.current) == ("paused", "7"), st.get("error")
     assert (worktree / ".setup_ok").exists()
+    assert [len(e.get("setup") or []) for e in st.executions_of("2")] == [0, 1]
     assert not (root.parent / "up").exists()
 
 

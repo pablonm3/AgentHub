@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 from .config import Project
 from .paths import Layout
+from .state import now_iso
 
 
 class GitError(SystemExit):
@@ -74,17 +76,22 @@ def remove_worktree(base: Path, worktree: Path, force: bool = False) -> None:
     git(args, base)
 
 
-def run_setup(worktree: Path, commands: list[str], log_path: Path) -> tuple[bool, str, str]:
+def run_setup(worktree: Path, commands: list[str], log_path: Path, record: list[dict] | None = None) -> tuple[bool, str, str]:
     """Run the project's setup list in order from the worktree root.
 
-    Returns (ok, failing_command, tail_of_output). Output goes to log_path.
+    Returns (ok, failing_command, tail_of_output). Output goes to log_path. Each command that ran is
+    appended to `record`, in order, with its start, duration and exit code. A pass stops at its failed
+    command; a pass re-run in the same step 2 execution (after the setup chat) appends to the same list.
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a") as log:
         for cmd in commands:
             log.write(f"\n$ {cmd}\n")
             log.flush()
+            started, t0 = now_iso(), time.monotonic()
             r = subprocess.run(cmd, shell=True, cwd=worktree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if record is not None:
+                record.append({"command": cmd, "started": started, "duration_s": round(time.monotonic() - t0, 3), "exit_code": r.returncode})
             log.write(r.stdout or "")
             log.write(f"\n[exit {r.returncode}]\n")
             if r.returncode != 0:

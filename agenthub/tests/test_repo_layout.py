@@ -88,6 +88,30 @@ def test_private_folder_content():
     assert (PRIVATE / "harness.yaml").is_file() and (PRIVATE / "public_guard.txt").is_file()
 
 
+@needs_private
+def test_the_dashboards_of_the_orchestrators_spans_read_only_attributes_it_sends():
+    # Constraint: AC16, the part a machine without SigNoz can check: the three dashboards over the orchestrator's
+    #             spans are dashboard files of the same shape as the existing ones, and every `harness.*` attribute
+    #             they name is one run_telemetry sends.
+    # Input: dashboards 01 and 06 to 08 of the private folder; run_telemetry.SPAN_ATTRIBUTES
+    # Expected output: each new file parses, has the top-level keys of 01 and only traces queries filtered on the
+    #                  orchestrator's service name; the attributes they name are a subset of SPAN_ATTRIBUTES
+    import json
+
+    from harness.run_telemetry import SPAN_ATTRIBUTES
+
+    folder = PRIVATE / "claude_bridge" / "signoz" / "dashboards"
+    keys = set(json.loads((folder / "01-cost-per-run.json").read_text()))
+    for name in ("06-wall-clock-per-step.json", "07-agent-vs-human-wait.json", "08-cost-from-state.json"):
+        text = (folder / name).read_text()
+        board = json.loads(text)
+        assert set(board) == keys, name
+        queries = [q for w in board["widgets"] for q in w["query"]["builder"]["queryData"]]
+        assert queries and all(q["dataSource"] == "traces" for q in queries), name
+        assert all("service.name = 'agenthub-harness'" in q["filter"]["expression"] for q in queries), name
+        assert set(re.findall(r"harness\.[a-z_]+", text)) <= SPAN_ATTRIBUTES, name
+
+
 def test_the_submodule_url_names_no_account():
     text = (ROOT / ".gitmodules").read_text()
     assert "url = ../AgentHub-private.git" in text
