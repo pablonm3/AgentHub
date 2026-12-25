@@ -80,7 +80,8 @@ def run_setup(worktree: Path, commands: list[str], log_path: Path, record: list[
     """Run the project's setup list in order from the worktree root.
 
     Returns (ok, failing_command, tail_of_output). Output goes to log_path. Each command that ran is
-    appended to `record` with its start, duration and exit code; the list stops at a failed one.
+    appended to `record`, in order, with its start, duration and exit code. A pass stops at its failed
+    command; a pass re-run in the same step 2 execution (after the setup chat) appends to the same list.
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a") as log:

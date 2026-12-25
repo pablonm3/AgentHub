@@ -263,7 +263,12 @@ class State:
         return None
 
     def question_asked(self, pending: dict) -> None:
-        self.data.setdefault("questions", []).append(
+        """Record a new question wait; a question still open when a new one is asked ends then."""
+        questions = self.data.setdefault("questions", [])
+        for q in questions:
+            if q.get("released") is None:
+                q["released"] = pending["asked"]
+        questions.append(
             {
                 "step": pending["step"],
                 "kind": pending["kind"],

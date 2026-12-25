@@ -281,7 +281,9 @@ class Orchestrator:
             state["error"] = None
         state.save()
         orch._check_collector()
-        if state.current == "2":
+        # a pending step-2 question re-runs step 2 from _resume_pending_chat, once its answer and its
+        # `resumed` event are recorded
+        if state.current == "2" and not state.get("pending_chat"):
             orch._step2_prepare_worktree()
         return orch
 

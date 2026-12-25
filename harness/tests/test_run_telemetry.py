@@ -13,7 +13,7 @@ import pytest
 from harness import cli, otlp
 from harness.otlp import SendError
 from harness.run_telemetry import SPAN_ATTRIBUTES, send, spans_of, trace_of
-from harness.state import parse_iso
+from harness.state import State, parse_iso
 from harness.tests.otlp_receiver import OtlpReceiver
 
 DAY = "2026-12-01T"
@@ -185,6 +185,40 @@ def test_the_records_of_this_change_give_question_limit_setup_event_and_stop_spa
     assert not any("harness.stopped_s" in s.attrs for s in _by_kind(spans, "execution"))
     assert {a for s in spans for a in s.attrs} <= SPAN_ATTRIBUTES
     assert len({s.key for s in spans}) == len(spans)
+
+
+def test_a_ctrl_c_stop_until_the_next_resume_is_one_human_wait_span():
+    # Constraint: AC9, Q3: the time from an interrupted run (Ctrl-C, a `paused` event with cause `interrupted`) to the
+    #             `resumed` event after it is a human wait, like the time after a failure; a pause for a question is
+    #             not (its wait is the question's span).
+    # Input: the new-format state with an interrupted pause of step 4 at 10:09:00 and its resume at 10:09:30 added
+    #        after the question's resume
+    # Expected output: two `stopped` spans: the interrupted one of step 4 from 10:09:00 to 10:09:30, human wait, then
+    #                  the failure's
+    state = _new_state()
+    state["events"][3:3] = [
+        {"event": "paused", "at": f"{DAY}10:09:00Z", "step": "4", "cause": "interrupted"},
+        {"event": "resumed", "at": f"{DAY}10:09:30Z", "step": "4"},
+    ]
+    stopped = _by_kind(spans_of(state), "stopped")
+    assert [(s.attrs["harness.cause"], s.attrs["harness.wait"], s.start_ns, s.end_ns) for s in stopped] == [
+        ("interrupted", "human", _ns("10:09:00"), _ns("10:09:30")), ("failed", "human", _ns("11:15:01"), _ns("11:20:01"))]
+    assert stopped[0].resource["step"] == "4"
+
+
+def test_a_question_still_open_when_a_new_one_is_asked_ends_then_and_becomes_a_span():
+    # Constraint: AC5: `questions` never holds two open waits; a question still open when a new one is asked ends at
+    #             the new one's `asked`, so its wait is sent.
+    # Input: two questions asked one after the other with no release in between
+    # Expected output: the first released at the second's `asked`, the second open; one question span, from the
+    #                  first's `asked` to the second's
+    state = State(Path("unused.json"), {"run_id": "demo-feat_1", "started": f"{DAY}10:00:00Z", "executions": []})
+    for asked in ("10:05:00", "10:20:00"):
+        state.question_asked({"step": "2", "kind": "setup", "reason": "setup command failed: false",
+                              "decision_file": "runs/demo-feat_1/decision_demo-feat_1_v1.md", "asked": f"{DAY}{asked}Z"})
+    assert [q["released"] for q in state["questions"]] == [f"{DAY}10:20:00Z", None]
+    [question] = _by_kind(spans_of(state.data), "question")
+    assert (question.key, question.start_ns, question.end_ns) == ("question:0", _ns("10:05:00"), _ns("10:20:00"))
 
 
 def test_a_run_has_the_same_ids_at_every_send_and_another_run_another_trace():

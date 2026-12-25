@@ -355,7 +355,7 @@ Besides `steps`, the file keeps one entry per execution in `executions` (step, s
 
 - `events`: `started`, `paused` (with its `cause`: the question's kind, or `interrupted` for Ctrl-C), `resumed`, `failed` (with `status`, `failed` or `blocked`, and `error`), `done`.
 - `questions`: every question but a gate's, from the time it was asked to the time the run went on past it.
-- `setup`: each command of the project's setup list that ran in that step 2 execution; the list stops at a failed one.
+- `setup`: one entry per command of the project's setup list that ran in that step 2 execution, in order. Each pass stops at its failed command; a pass re-run after the setup chat is answered (`on_question: chat`) appends to the same list, while a resume after a pause runs step 2 again as a new execution.
 - `limit_waits`: each sleep for the account's usage limit within that execution.
 - `telemetry.sent`: the keys of the spans the collector took during the run, so none is sent twice.
 
@@ -703,7 +703,7 @@ Tickets reference the project by name in their frontmatter (`project: <name>`); 
 
 1. `git fetch` in `worktrees/<project>/.base/`, then `git worktree add worktrees/<project>/<feature>_<n> -b <feature>_<n> origin/<base_branch>`.
 2. `link_worktree` (6.1): skill links and the `CLAUDE.md` imports.
-3. Brings up the project's services (6.4), then runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
+3. Brings up the project's services (6.4), then runs each command in the project's `setup` list, in order, from the worktree root, with output captured to `runs/<run-id>/log/02-setup.txt`. Any non-zero exit stops the run before the first AI step, prints the failing command and its output, and asks the human (5.7, `kind: setup`) to fix the cause (for example a dev server that holds the secrets is off; the project AGENTS.md says how to turn it on). On resume, once the answer is recorded in the decision file, step 2 re-runs the setup list from the start; setup commands must therefore be safe to repeat.
 
 The `setup` list is the machine-readable version of what the AGENTS.md says in prose under "how to obtain secrets and config" and "how to run the project": the orchestrator runs the list, the model reads the prose. They must agree; `improve-harness` flags it when a run's build-context had to discover a setup step the list lacks.
 

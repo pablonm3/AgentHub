@@ -859,10 +859,12 @@ def test_every_step_and_chat_gets_the_instruction_files_in_its_system_prompt(roo
 
 def test_interrupted_step_then_resume(root, monkeypatch):
     # Constraint: an interrupted step that never reported a session has nothing to continue: it is re-run from
-    #             scratch on resume as the next _v<k>, never over the old output.
+    #             scratch on resume as the next _v<k>, never over the old output. The stop is recorded as a pause
+    #             with cause `interrupted`, and the interrupted execution ends when the run stopped.
     # Input: the claude launch for step 4 is interrupted (Ctrl-C) on its first execution
-    # Expected output: status paused at step 4 with the execution marked interrupted, then done after resume
-    #                  with the context written as v2 (execution count 2) and no v1 on disk
+    # Expected output: status paused at step 4, the last event `paused` with cause interrupted; then done after
+    #                  resume with the context written as v2 (execution count 2) and no v1 on disk; that `paused`
+    #                  event followed by `resumed`, and the interrupted execution ended at the pause's time
     _scenario(root, monkeypatch, {"triage": ["done"]})
     import harness.orchestrator as orch_mod
 
@@ -882,6 +884,8 @@ def test_interrupted_step_then_resume(root, monkeypatch):
     st = State.load(layout.state_file("demo-feat_1"))
     assert st.status == "paused"
     assert st.current == "4"
+    stop = len(st["events"]) - 1
+    assert (st["events"][stop]["event"], st["events"][stop]["cause"]) == ("paused", "interrupted")
     orch2 = Orchestrator.resume(layout, "demo-feat_1", quiet=True)
     orch2.run()
     st = State.load(layout.state_file("demo-feat_1"))
@@ -891,6 +895,9 @@ def test_interrupted_step_then_resume(root, monkeypatch):
     assert not (run_dir / "context_demo-feat_1.md").exists()
     assert st["executions"][1]["status"] == "interrupted"  # [0] is step 2
     assert st.execution_count("4") == 2
+    paused, after = st["events"][stop], st["events"][stop + 1]
+    assert (paused["event"], paused["cause"], after["event"]) == ("paused", "interrupted", "resumed")
+    assert st["executions"][1]["ended"] == paused["at"]
 
 
 def test_refuses_placeholder_agentsmd(root, monkeypatch):
@@ -1233,7 +1240,7 @@ def test_a_run_sends_its_trace_as_it_goes_and_obs_send_gives_the_same_after_a_ru
         assert (e_span["attrs"]["harness.event"], int(e_span["startTimeUnixNano"])) == (event["event"], _ns(event["at"]))
     [command] = st.executions_of("2")[0]["setup"]
     assert (command["command"], command["exit_code"]) == ("echo ok > .setup_ok", 0)
-    _, setup_span = spans["setup:1:0"]
+    _, setup_span = spans["setup:2:1:0"]
     assert (setup_span["attrs"]["harness.command"], setup_span["attrs"]["harness.exit_code"]) == ("echo ok > .setup_ok", 0)
     assert setup_span["parentSpanId"] == span_id(trace_of(st.data), "exe:2:1")
     cost = sum(s["attrs"].get("harness.cost_usd", 0) for _, s in receiver.spans())
@@ -1338,3 +1345,70 @@ def test_a_failed_setup_command_is_recorded_and_sent_with_its_exit_code_and_noth
     assert (question["kind"], question["step"], question["released"]) == ("setup", "2", None)
     assert [(e["event"], e.get("cause")) for e in st["events"]] == [("started", None), ("paused", "setup")]
     assert sorted(s["attrs"]["harness.event"] for _, s in receiver.spans() if s["attrs"]["harness.kind"] == "run_event") == ["paused", "started"]
+
+
+def test_a_setup_question_is_resumed_once_its_answer_is_recorded_and_each_question_wait_ends(root, monkeypatch):
+    # Constraint: AC5, AC7, AC9: a step-2 setup question is resumed like every other question: without a recorded
+    #             answer the run stays paused and the setup list does not run; with one, the `resumed` event and the
+    #             question's release are recorded and the setup list runs once. A setup that fails again asks a new
+    #             question after the first one ended, and every wait is sent.
+    # Input: on_question pause; telemetry to a receiver; a setup list that counts its passes in a file, then fails
+    #        while a marker file exists; the run started; resume with no answer; resume with the answer and the marker
+    #        still there; resume with the answer to the second question and the marker removed
+    # Expected output: no answer: still paused at step 2, one step-2 execution, its two setup records, one pass, the
+    #                  question open. First answer: paused at step 2 again, two questions, the first released and
+    #                  sent as `question:0`, the second open, events started, paused, resumed, paused (setup), two
+    #                  passes. Second answer: paused at GATE 1, both questions released, three step-2 executions and
+    #                  three passes, the setup spans keyed `setup:2:<k>:<i>`, every span id once and telemetry.sent
+    #                  holding every settled key of spans_of
+    passes, marker = root.parent / "setup_passes", root.parent / "setup_broken"
+    marker.touch()
+    manifest = root / "harness.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "      - echo ok > .setup_ok\n", f"      - echo pass >> {passes}\n      - test ! -e {marker}\n"))
+    _scenario(root, monkeypatch, {"triage": ["done"]})
+    _forbid_chats(monkeypatch)
+    layout = Layout(root)
+
+    def resume() -> State:
+        Orchestrator.resume(layout, "demo-feat_1", quiet=True).run()
+        return State.load(layout.state_file("demo-feat_1"))
+
+    with OtlpReceiver() as receiver:
+        _send_spans_to(root, monkeypatch, receiver.port)
+        Orchestrator.start(layout, "feature-v1", "demo-feat", {"on_question": "pause"}, quiet=True)
+        st = State.load(layout.state_file("demo-feat_1"))
+        assert (st.status, st.current, st["pending_chat"]["kind"]) == ("paused", "2", "setup"), st.get("error")
+
+        st = resume()
+        assert (st.status, st.current) == ("paused", "2"), st.get("error")
+        [exe] = st.executions_of("2")
+        assert [c["exit_code"] for c in exe["setup"]] == [0, 1]
+        assert len(passes.read_text().splitlines()) == 1
+        assert [q["released"] for q in st["questions"]] == [None]
+
+        _record_answer(root, st)
+        st = resume()
+        assert (st.status, st.current) == ("paused", "2"), st.get("error")
+        first, second = st["questions"]
+        assert first["released"] is not None and second["released"] is None
+        assert [(e["event"], e.get("cause")) for e in st["events"]] == [
+            ("started", None), ("paused", "setup"), ("resumed", None), ("paused", "setup")]
+        assert len(passes.read_text().splitlines()) == 2
+        [(_, question)] = _received_by_key(receiver, st.data, ["question:0"]).values()
+        assert (int(question["startTimeUnixNano"]), int(question["endTimeUnixNano"])) == (_ns(first["asked"]), _ns(first["released"]))
+
+        marker.unlink()
+        _record_answer(root, st)
+        st = resume()
+    assert (st.status, st.current) == ("paused", "7"), st.get("error")
+    assert all(q["released"] for q in st["questions"]) and len(st["questions"]) == 2
+    assert [e["k"] for e in st.executions_of("2")] == [1, 2, 3]
+    assert len(passes.read_text().splitlines()) == 3
+    assert receiver.errors == []
+    sent = st["telemetry"]["sent"]
+    assert sorted(k for k in sent if k.startswith("setup:")) == [f"setup:2:{k}:{i}" for k in (1, 2, 3) for i in (0, 1)]
+    assert {"question:0", "question:1"} <= set(sent)
+    assert sorted(sent) == sorted(s.key for s in spans_of(st.data) if s.settled)
+    ids = [s["spanId"] for _, s in receiver.spans()]
+    assert len(ids) == len(set(ids)) == len(sent)

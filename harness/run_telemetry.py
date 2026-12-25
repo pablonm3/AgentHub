@@ -187,7 +187,7 @@ def _setup_spans(exe: dict, resource: dict[str, str], parent_key: str) -> list[S
         exit_code = int(cmd.get("exit_code", 0))
         spans.append(
             Span(
-                key=f"setup:{exe.get('k')}:{i}",
+                key=f"setup:{exe['step']}:{exe.get('k')}:{i}",
                 name=f"setup {cmd.get('command', '')}",
                 start_ns=start_ns,
                 end_ns=start_ns + int(float(cmd.get("duration_s") or 0) * 1e9),
