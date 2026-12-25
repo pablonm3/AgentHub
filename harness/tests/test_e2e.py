@@ -1355,12 +1355,14 @@ def test_a_setup_question_is_resumed_once_its_answer_is_recorded_and_each_questi
     # Input: on_question pause; telemetry to a receiver; a setup list that counts its passes in a file, then fails
     #        while a marker file exists; the run started; resume with no answer; resume with the answer and the marker
     #        still there; resume with the answer to the second question and the marker removed
-    # Expected output: no answer: still paused at step 2, one step-2 execution, its two setup records, one pass, the
-    #                  question open. First answer: paused at step 2 again, two questions, the first released and
-    #                  sent as `question:0`, the second open, events started, paused, resumed, paused (setup), two
-    #                  passes. Second answer: paused at GATE 1, both questions released, three step-2 executions and
-    #                  three passes, the setup spans keyed `setup:2:<k>:<i>`, every span id once and telemetry.sent
-    #                  holding every settled key of spans_of
+    # Expected output:
+    #   phase 1 (no answer): still paused at step 2, one step-2 execution, its two setup records, one pass, the
+    #     question open.
+    #   phase 2 (first answer, setup still broken): paused at step 2 again, two questions, the first released and
+    #     sent as `question:0`, the second open, events started, paused, resumed, paused (setup), two passes.
+    #   phase 3 (second answer, setup fixed): paused at GATE 1, both questions released, three step-2 executions and
+    #     three passes, the setup spans keyed `setup:2:<k>:<i>`, every span id once and telemetry.sent holding every
+    #     settled key of spans_of
     passes, marker = root.parent / "setup_passes", root.parent / "setup_broken"
     marker.touch()
     manifest = root / "harness.yaml"
@@ -1380,6 +1382,7 @@ def test_a_setup_question_is_resumed_once_its_answer_is_recorded_and_each_questi
         st = State.load(layout.state_file("demo-feat_1"))
         assert (st.status, st.current, st["pending_chat"]["kind"]) == ("paused", "2", "setup"), st.get("error")
 
+        # phase 1: no answer recorded: still paused, setup not re-run
         st = resume()
         assert (st.status, st.current) == ("paused", "2"), st.get("error")
         [exe] = st.executions_of("2")
@@ -1387,6 +1390,7 @@ def test_a_setup_question_is_resumed_once_its_answer_is_recorded_and_each_questi
         assert len(passes.read_text().splitlines()) == 1
         assert [q["released"] for q in st["questions"]] == [None]
 
+        # phase 2: answer recorded, setup still broken: a second question, the first released
         _record_answer(root, st)
         st = resume()
         assert (st.status, st.current) == ("paused", "2"), st.get("error")
@@ -1398,6 +1402,7 @@ def test_a_setup_question_is_resumed_once_its_answer_is_recorded_and_each_questi
         [(_, question)] = _received_by_key(receiver, st.data, ["question:0"]).values()
         assert (int(question["startTimeUnixNano"]), int(question["endTimeUnixNano"])) == (_ns(first["asked"]), _ns(first["released"]))
 
+        # phase 3: answer recorded, setup fixed: through to GATE 1, every wait sent
         marker.unlink()
         _record_answer(root, st)
         st = resume()
