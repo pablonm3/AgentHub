@@ -84,32 +84,37 @@ def _timed(key: str, name: str, start: str, end: str, resource: dict, attrs: dic
     )
 
 
-def _held_back(state: dict, exe: dict) -> bool:
-    """The execution `resume` would continue in its own session, with a later end and a higher cost.
+def _settled(state: dict, exe: dict) -> bool:
+    """False while `resume` may still continue this execution in its own session, with a later end and a higher cost.
 
-    Sent once that is settled: when it finished after the resume, when the step started over (it is
-    then no longer the step's last execution), or when the run ended for good.
+    True once that cannot happen: the execution did not stop unfinished, it cannot be continued, the step
+    started over (it is then no longer the step's last execution), or the run ended for good.
     """
     if exe.get("status") not in ("failed", "interrupted") or not exe.get("session_id"):
-        return False
+        return True
     if exe.get("continuable") is False or state.get("status") in ("done", "blocked"):
-        return False
+        return True
     last = [e for e in state.get("executions") or [] if e.get("step") == exe.get("step")][-1]
-    return last is exe
+    return last is not exe
+
+
+def _final_event_of_old_state(state: dict, run: dict[str, str]) -> list[Span]:
+    """A state written before run events were recorded: its final status is all there is."""
+    status, ended = state.get("status"), state.get("ended")
+    if status not in ("done", "failed", "blocked") or not ended:
+        return []
+    event = "done" if status == "done" else "failed"
+    attrs = {"harness.kind": "run_event", "harness.event": event, "harness.status": status, "harness.error": state.get("error")}
+    return [_timed("event:final", f"run {event}", ended, ended, run, attrs, parent="run", error=event == "failed")]
 
 
 def _run_events(state: dict, run: dict[str, str]) -> list[Span]:
     started = state["started"]
-    spans = [_timed("run", "run started", started, started, run, {"harness.kind": "run_event", "harness.event": "started"})]
+    started_span = _timed("run", "run started", started, started, run, {"harness.kind": "run_event", "harness.event": "started"})
     events = state.get("events")
     if events is None:
-        # a state written before run events were recorded: its final status is all there is
-        status, ended = state.get("status"), state.get("ended")
-        if status in ("done", "failed", "blocked") and ended:
-            event = "done" if status == "done" else "failed"
-            attrs = {"harness.kind": "run_event", "harness.event": event, "harness.status": status, "harness.error": state.get("error")}
-            spans.append(_timed("event:final", f"run {event}", ended, ended, run, attrs, parent="run", error=event == "failed"))
-        return spans
+        return [started_span, *_final_event_of_old_state(state, run)]
+    spans = [started_span]
     for i, ev in enumerate(events):
         if ev.get("event") == "started" or not ev.get("at"):
             continue
@@ -167,12 +172,16 @@ def _execution(state: dict, run: dict[str, str], exe: dict, has_events: bool) ->
         "harness.stopped_s": None if has_events else waited,
     }
     name = f"step {exe['step']}" + (f" {exe['skill']}" if exe.get("skill") else "")
-    spans = [
-        _timed(
-            key, name, exe["started"], exe["ended"], resource, attrs,
-            parent="run", error=exe.get("status") in ("failed", "interrupted"), settled=not _held_back(state, exe),
-        )
-    ]
+    execution_span = _timed(
+        key, name, exe["started"], exe["ended"], resource, attrs,
+        parent="run", error=exe.get("status") in ("failed", "interrupted"), settled=_settled(state, exe),
+    )
+    return [execution_span, *_setup_spans(exe, resource, key), *_limit_wait_spans(exe, resource, key)]
+
+
+def _setup_spans(exe: dict, resource: dict[str, str], parent_key: str) -> list[Span]:
+    # state.json keeps a start and a duration for a setup command, not an end
+    spans = []
     for i, cmd in enumerate(exe.get("setup") or []):
         start_ns = _ns(cmd["started"])
         exit_code = int(cmd.get("exit_code", 0))
@@ -189,14 +198,66 @@ def _execution(state: dict, run: dict[str, str], exe: dict, has_events: bool) ->
                     "harness.command": str(cmd.get("command", "")),
                     "harness.exit_code": exit_code,
                 },
-                parent=key,
+                parent=parent_key,
                 error=exit_code != 0,
             )
         )
+    return spans
+
+
+def _limit_wait_spans(exe: dict, resource: dict[str, str], parent_key: str) -> list[Span]:
+    spans = []
     for i, wait in enumerate(exe.get("limit_waits") or []):
         if wait.get("started") and wait.get("ended"):
-            attrs = {"harness.kind": "limit_wait", "harness.wait": "limit"}
-            spans.append(_timed(f"limit:{exe['step']}:{exe.get('k')}:{i}", "usage limit wait", wait["started"], wait["ended"], resource, attrs, parent=key))
+            spans.append(
+                _timed(
+                    f"limit:{exe['step']}:{exe.get('k')}:{i}",
+                    "usage limit wait",
+                    wait["started"],
+                    wait["ended"],
+                    resource,
+                    {"harness.kind": "limit_wait", "harness.wait": "limit"},
+                    parent=parent_key,
+                )
+            )
+    return spans
+
+
+def _gate_waits(state: dict, run: dict[str, str]) -> list[Span]:
+    spans = []
+    for step, visits in (state.get("gates") or {}).items():
+        for i, visit in enumerate(visits):
+            if visit.get("reached") and visit.get("released"):
+                spans.append(
+                    _timed(
+                        f"gate:{step}:{i}",
+                        f"gate {step}",
+                        visit["reached"],
+                        visit["released"],
+                        {**run, "step": str(step)},
+                        {"harness.kind": "gate", "harness.wait": "human"},
+                        parent="run",
+                    )
+                )
+    return spans
+
+
+def _question_waits(state: dict, run: dict[str, str]) -> list[Span]:
+    spans = []
+    for i, q in enumerate(state.get("questions") or []):
+        if q.get("asked") and q.get("released"):
+            attrs = {"harness.kind": "question", "harness.wait": "human", "harness.question_kind": q.get("kind"), "harness.reason": q.get("reason")}
+            spans.append(
+                _timed(
+                    f"question:{i}",
+                    f"question at step {q.get('step')}",
+                    q["asked"],
+                    q["released"],
+                    {**run, "step": str(q.get("step"))},
+                    attrs,
+                    parent="run",
+                )
+            )
     return spans
 
 
@@ -212,15 +273,8 @@ def spans_of(state: dict) -> list[Span]:
         if exe.get("k") == 0 and str(exe.get("step")) in gates:
             continue  # repeats the first visit of its gate, which `gates` already holds
         spans.extend(_execution(state, run, exe, has_events))
-    for step, visits in gates.items():
-        for i, visit in enumerate(visits):
-            if visit.get("reached") and visit.get("released"):
-                attrs = {"harness.kind": "gate", "harness.wait": "human"}
-                spans.append(_timed(f"gate:{step}:{i}", f"gate {step}", visit["reached"], visit["released"], {**run, "step": str(step)}, attrs, parent="run"))
-    for i, q in enumerate(state.get("questions") or []):
-        if q.get("asked") and q.get("released"):
-            attrs = {"harness.kind": "question", "harness.wait": "human", "harness.question_kind": q.get("kind"), "harness.reason": q.get("reason")}
-            spans.append(_timed(f"question:{i}", f"question at step {q.get('step')}", q["asked"], q["released"], {**run, "step": str(q.get("step"))}, attrs, parent="run"))
+    spans.extend(_gate_waits(state, run))
+    spans.extend(_question_waits(state, run))
     spans.extend(_stops(state, run))
     return spans
 
