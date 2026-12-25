@@ -135,6 +135,9 @@ class UIBridge:
                 "AGENTHUB_AI_USER": self.db.user(task["ai_user_id"])["handle"],
             }
         )
+        # clean_env drops every HARNESS_ variable; this one keeps the runs of fake mode and the tests from sending spans
+        if os.environ.get("HARNESS_NO_TELEMETRY"):
+            env["HARNESS_NO_TELEMETRY"] = os.environ["HARNESS_NO_TELEMETRY"]
         return env
 
     def _spawn(self, args: list[str], task: dict, console: Path, extra_env: dict[str, str] | None = None) -> subprocess.Popen:

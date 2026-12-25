@@ -58,6 +58,8 @@ def test_a_task_runs_the_harness_through_gate_1_and_gate_2(live, env):
     assert "project: demo" in (layout.tickets / "demo-feat.md").read_text()
     state = json.loads(layout.state_file("demo-feat_1").read_text())
     assert state["base_branch"] == "main" and state["project"] == "demo"
+    # the fake environment's HARNESS_NO_TELEMETRY reaches the run, so it sends no span to a real collector
+    assert state["telemetry"]["reason"] == "HARNESS_NO_TELEMETRY"
 
     task = live.wait_task(task_id)
     assert task["status"] == "waiting_on_user"

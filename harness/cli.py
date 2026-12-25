@@ -10,12 +10,13 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__
+from . import __version__, run_telemetry
 from .config import load_manifest, load_workflow, parse_override
 from .link import link_worktree
 from .naming import split_run_id
 from .observability import Observability
 from .orchestrator import Orchestrator
+from .otlp import SendError
 from .paths import Layout, layout_from_env
 from .project import project_add, project_list
 from .render import render
@@ -59,8 +60,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0 if status in ("done", "paused", "waiting_on_human") else 1
 
 
+def _run_dirs(layout: Layout) -> list[Path]:
+    """The run folders of the data root that hold a state.json; archived runs are not among them."""
+    return sorted(p for p in layout.runs.iterdir() if (p / "state.json").is_file()) if layout.runs.is_dir() else []
+
+
 def _list_runs(layout: Layout) -> int:
-    runs = sorted(p for p in layout.runs.iterdir() if (p / "state.json").is_file()) if layout.runs.is_dir() else []
+    runs = _run_dirs(layout)
     if not runs:
         print("no runs")
         return 0
@@ -100,13 +106,47 @@ def cmd_obs(args: argparse.Namespace) -> int:
     layout = _layout(args)
     manifest = load_manifest(layout)
     obs = Observability(layout, manifest.observability)
+    if args.action != "send" and (args.run_id or args.all):
+        print(f"agenthub-harness obs {args.action}: takes no run id and no --all", file=sys.stderr)
+        return 2
     if args.action == "status":
         print(obs.status_text())
         return 0
     if args.action == "mcp-config":
         print(json.dumps(obs.mcp_config(), indent=2))
         return 0
+    if args.action == "send":
+        return _send_runs(layout, obs, args.run_id, args.all)
     return 1
+
+
+def _send_runs(layout: Layout, obs: Observability, run_id: str | None, every_run: bool) -> int:
+    """Send one run, or every run of the data root, from its state.json alone; writes nothing."""
+    if bool(run_id) == every_run:
+        print("agenthub-harness obs send <run-id> | obs send --all", file=sys.stderr)
+        return 2
+    if not obs.sends():
+        why = "observability is off in harness.yaml" if obs.mode == "off" else "HARNESS_NO_TELEMETRY=1 is set"
+        print(f"nothing sent: {why}")
+        return 1
+    run_dirs = _run_dirs(layout) if every_run else [layout.run_dir(run_id)]
+    failed: list[str] = []
+    for run_dir in run_dirs:
+        try:
+            with open(run_dir / "state.json") as f:
+                state = json.load(f)
+            keys = run_telemetry.send(state, obs.traces_url())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SendError) as e:
+            # one unreadable or refused run does not stop the others
+            failed.append(run_dir.name)
+            print(f"could not send {run_dir.name}: {e}")
+            continue
+        if not every_run:
+            print(f"sent {run_dir.name}: {len(keys)} spans")
+    if every_run:
+        line = f"sent {len(run_dirs) - len(failed)} of {len(run_dirs)} runs"
+        print(line + (f" · not sent: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
 
 
 def cmd_link(args: argparse.Namespace) -> int:
@@ -169,8 +209,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--log", metavar="STEP", help="tail that step's transcript")
     s.set_defaults(func=cmd_status)
 
-    s = sub.add_parser("obs", help="telemetry collector (external; never started by the harness)")
-    s.add_argument("action", choices=["status", "mcp-config"])
+    s = sub.add_parser(
+        "obs", help="telemetry collector (external; never started by the harness): status | mcp-config | send <run-id> | send --all"
+    )
+    s.add_argument("action", choices=["status", "mcp-config", "send"])
+    s.add_argument("run_id", nargs="?", help="send: the run to send from its state.json")
+    s.add_argument("--all", action="store_true", help="send: every run of the data root")
     s.set_defaults(func=cmd_obs)
 
     s = sub.add_parser("link", help="link the skills and instructions into a worktree: link <project> <worktree>")

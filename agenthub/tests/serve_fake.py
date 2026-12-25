@@ -144,6 +144,8 @@ def build_fake_environment(base: Path, private_source: Path | None = None) -> di
         "AGENTHUB_FAKE_DIR": str(base / "fake-claude"),
         "AGENTHUB_FAKE_GH_DIR": str(base / "fake-gh"),
         "FAKE_CLAUDE_SCENARIO": str(base / "fake-claude" / "harness_scenario.json"),
+        # the private clone's .env names the real collector: a fake run must not send its spans there
+        "HARNESS_NO_TELEMETRY": "1",
     }
 
 

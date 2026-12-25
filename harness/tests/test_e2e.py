@@ -24,9 +24,12 @@ from harness.config import load_workflow
 from harness.mcp_processes import TAG_VAR
 from harness.naming import highest_version, read_frontmatter
 from harness.orchestrator import Orchestrator, pending_question
+from harness.otlp import span_id
 from harness.paths import Layout
 from harness.render import render
-from harness.state import State
+from harness.run_telemetry import spans_of, trace_of
+from harness.state import State, parse_iso
+from harness.tests.otlp_receiver import OtlpReceiver
 
 HARNESS_ROOT = Path(__file__).resolve().parents[2]
 FAKE = Path(__file__).resolve().parent / "fake_claude.py"
@@ -54,6 +57,10 @@ def _remote(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
+    return _scratch_root(tmp_path, monkeypatch)
+
+
+def _scratch_root(tmp_path: Path, monkeypatch) -> Path:
     remote = _remote(tmp_path)
     r = tmp_path / "harness"
     for d in ("tickets", "runs", "workflow_logs", "archived", "agentmds/demo", "skills/general", "skills/projects/demo", "observability"):
@@ -906,15 +913,16 @@ def test_agenthub_run_keeps_to_its_three_roots_and_waits_for_agenthub(tmp_path, 
     #             pending_question describes without writing anything; gates pass only once released; telemetry
     #             goes to an external collector, never through Docker; nothing is written under the home folder.
     # Input: code root with the feature-v1 workflow and a general skill; private root with harness.yaml
-    #        (observability external, the collector's port in its .env), the project AGENTS.md, a project skill and
-    #        agents.md; the ticket in the data root; HOME a temp folder; a failing fake `docker` first on PATH; a
-    #        listening local socket as the collector; AgentHub's task and AI user in the environment; both gates
-    #        answered in their decision file and released
+    #        (observability external, the collector's two ports in its .env), the project AGENTS.md, a project skill
+    #        and agents.md; the ticket in the data root; HOME a temp folder; a failing fake `docker` first on PATH; a
+    #        listening local socket as the collector's gRPC port and a receiver on its HTTP port; AgentHub's task and
+    #        AI user in the environment; both gates answered in their decision file and released
     # Expected output: paused at GATE 1, pending_question gives kind gate, step 7, the decision file and the gate
     #                  prompt with AgentHub's resume command, and recreates no settings file; done after the two
     #                  releases; records, logs and worktree under the data root and nothing new in the code root;
     #                  both skills and three imports in the worktree; resource attributes app, task_id, ai_user;
-    #                  tokens per execution; no <home>/.claude; docker never called
+    #                  tokens per execution; every span of the run at the receiver; no <home>/.claude; docker never
+    #                  called
     code = tmp_path / "agenthub"
     private, data = code / "private", code / "data" / "orchestrator"
     shutil.copytree(HARNESS_ROOT / "workflows" / "feature-v1", code / "workflows" / "feature-v1")
@@ -945,7 +953,9 @@ def test_agenthub_run_keeps_to_its_three_roots_and_waits_for_agenthub(tmp_path, 
     collector = socket.socket()
     collector.bind(("127.0.0.1", 0))
     collector.listen()
-    (private / ".env").write_text(f"OTLP_GRPC_PORT={collector.getsockname()[1]}\n")
+    # the orchestrator posts the run's spans to the HTTP port; without it they would go to 4318 of this machine
+    receiver = OtlpReceiver().start()
+    (private / ".env").write_text(f"OTLP_GRPC_PORT={collector.getsockname()[1]}\nOTLP_HTTP_PORT={receiver.port}\n")
     for var, value in {
         "HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HARNESS_CLAUDE_BIN": str(FAKE),
         "HARNESS_NO_NOTIFY": "1", "AGENTHUB_TASK_ID": "task-7", "AGENTHUB_AI_USER": "Engineer",
@@ -980,8 +990,12 @@ def test_agenthub_run_keeps_to_its_three_roots_and_waits_for_agenthub(tmp_path, 
             Orchestrator.resume(layout, "demo-feat_1", quiet=True).run()
     finally:
         collector.close()
+        receiver.close()
     st = State.load(layout.state_file("demo-feat_1"))
     assert st.status == "done", st.get("error")
+    assert receiver.errors == []
+    assert {res["run_id"] for res, _ in receiver.spans()} == {"demo-feat_1"}
+    assert len(receiver.spans()) == len(st["telemetry"]["sent"]) == len(spans_of(st.data))
     assert pending_question(layout, "demo-feat_1") is None
     assert (run_dir / "final_report_demo-feat_1.md").exists()
     assert (data / "workflow_logs" / "demo-feat_1.log").exists()
@@ -1125,3 +1139,202 @@ def test_a_stopped_run_leaves_no_process_of_its_mcp_servers(root, monkeypatch, t
             os.killpg(run.pid, signal.SIGKILL)
             run.wait()
         _kill(_pids(pid_file))
+
+
+# ------------------------------------------------------------ the run's trace, sent by the orchestrator
+def _send_spans_to(root: Path, monkeypatch, port: int) -> None:
+    """Turn the scratch harness's telemetry on, with both of the collector's ports at `port`."""
+    manifest = root / "harness.yaml"
+    manifest.write_text(manifest.read_text().replace("observability: off", "observability: external"))
+    (root / ".env").write_text(f"OTLP_GRPC_PORT={port}\nOTLP_HTTP_PORT={port}\n")
+    monkeypatch.delenv("HARNESS_NO_TELEMETRY", raising=False)
+
+
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _through_a_question_and_both_gates(root: Path, monkeypatch) -> State:
+    """A run in pause mode to done: step 4 asks a question, then GATE 1 and GATE 2; each answered (and released)."""
+    _scenario(root, monkeypatch, {"context_status": ["not_reproduced", "reproduced"], "triage": ["done"]})
+    layout = Layout(root)
+    st = _run(root, {"on_question": "pause"})
+    for expected in ("4", "7", "19"):
+        assert (st.status, st.current) == ("paused", expected), st.get("error")
+        _record_answer(root, st)
+        if st["pending_chat"]["kind"] == "gate":
+            _release_gate(monkeypatch, st)
+        Orchestrator.resume(layout, "demo-feat_1", quiet=True).run()
+        st = State.load(layout.state_file("demo-feat_1"))
+    return st
+
+
+def _ns(iso: str) -> int:
+    return int(parse_iso(iso).timestamp()) * 1_000_000_000
+
+
+def _received_by_key(receiver: OtlpReceiver, state: dict, keys) -> dict[str, tuple[dict, dict]]:
+    """The spans the receiver took, by their key in the run (the span id is a hash of the key)."""
+    by_id = {s["spanId"]: (res, s) for res, s in receiver.spans()}
+    trace = trace_of(state)
+    return {key: by_id[span_id(trace, key)] for key in keys if span_id(trace, key) in by_id}
+
+
+def test_a_run_sends_its_trace_as_it_goes_and_obs_send_gives_the_same_after_a_run_without_collector(tmp_path, monkeypatch):
+    # Constraint: AC1 to AC5, AC7, AC9, AC10, AC11, AC15: the orchestrator sends every execution (steps 2, 18, 18b
+    #             included), gate visit, question wait, setup command and run event of the run, each once and with
+    #             the times of state.json; a collector that is down changes nothing in the run; `obs send` then
+    #             delivers the same spans; the steps' resource attributes carry the execution number.
+    # Input: two scratch harnesses with observability external, on_question pause, step 4 asking a question, both
+    #        gates answered and released; (a) both collector ports at a receiver, (b) at a closed port, then
+    #        `obs send demo-feat_1` of (b) to a receiver
+    # Expected output: (a) done; the receiver took one span per key of telemetry.sent, which holds every key
+    #                  spans_of gives, each span id once and no rule broken; one span per execution but the k 0
+    #                  executions of the gates, with their start and end; GATE 1 and GATE 2 as human waits; the
+    #                  question from asked to released, both in state.json; the events started, paused, resumed (×3)
+    #                  and done at their times; the setup command under step 2 with exit code 0; the cost sum of
+    #                  state.json; prompts 4_1 and 4_2 with execution 1 and 2 in iteration 1. (b) done with the same
+    #                  (step, k, status) list and telemetry.sent empty; `obs send` delivers the keys (a) sent
+    with OtlpReceiver() as receiver:
+        live_root = _scratch_root(tmp_path, monkeypatch)
+        _send_spans_to(live_root, monkeypatch, receiver.port)
+        st = _through_a_question_and_both_gates(live_root, monkeypatch)
+    assert st.status == "done", st.get("error")
+    assert receiver.errors == []
+    sent = st["telemetry"]["sent"]
+    assert sorted(sent) == sorted(s.key for s in spans_of(st.data))
+    ids = [s["spanId"] for _, s in receiver.spans()]
+    assert len(ids) == len(set(ids)) == len(sent)
+    spans = _received_by_key(receiver, st.data, sent)
+    assert len(spans) == len(sent)
+
+    executions = [e for e in st["executions"] if not (e["k"] == 0 and e["step"] in st["gates"])]
+    assert {"2", "18", "18b"} <= {e["step"] for e in executions}
+    for exe in executions:
+        res, span = spans[f"exe:{exe['step']}:{exe['k']}"]
+        assert (int(span["startTimeUnixNano"]), int(span["endTimeUnixNano"])) == (_ns(exe["started"]), _ns(exe["ended"]))
+        assert (res["step"], res["execution"], res["iteration"], span["attrs"]["harness.status"]) == (
+            exe["step"], str(exe["k"]), str(exe["iteration"]), exe["status"])
+        if exe.get("session_id"):
+            assert span["attrs"]["session.id"] == exe["session_id"]
+            assert span["attrs"]["harness.cost_usd"] == pytest.approx(exe["cost_usd"])
+    assert sorted(k for k in sent if k.startswith("gate:")) == ["gate:19:0", "gate:7:0"]
+    assert all(spans[k][1]["attrs"]["harness.wait"] == "human" for k in ("gate:7:0", "gate:19:0"))
+    [question] = st["questions"]
+    assert (question["step"], question["kind"]) == ("4", "question") and question["asked"] and question["released"]
+    _, q_span = spans["question:0"]
+    assert (int(q_span["startTimeUnixNano"]), int(q_span["endTimeUnixNano"])) == (_ns(question["asked"]), _ns(question["released"]))
+    assert q_span["attrs"]["harness.wait"] == "human"
+    assert [e["event"] for e in st["events"]] == ["started", "paused", "resumed", "paused", "resumed", "paused", "resumed", "done"]
+    for i, event in enumerate(st["events"]):
+        _, e_span = spans["run" if i == 0 else f"event:{i}"]
+        assert (e_span["attrs"]["harness.event"], int(e_span["startTimeUnixNano"])) == (event["event"], _ns(event["at"]))
+    [command] = st.executions_of("2")[0]["setup"]
+    assert (command["command"], command["exit_code"]) == ("echo ok > .setup_ok", 0)
+    _, setup_span = spans["setup:1:0"]
+    assert (setup_span["attrs"]["harness.command"], setup_span["attrs"]["harness.exit_code"]) == ("echo ok > .setup_ok", 0)
+    assert setup_span["parentSpanId"] == span_id(trace_of(st.data), "exe:2:1")
+    cost = sum(s["attrs"].get("harness.cost_usd", 0) for _, s in receiver.spans())
+    assert cost == pytest.approx(sum(e.get("cost_usd") or 0 for e in st["executions"]))
+    for k in (1, 2):
+        attrs = dict(a.split("=", 1) for a in (live_root / "prompts" / f"4_{k}.attrs").read_text().split(","))
+        assert (attrs["execution"], attrs["iteration"]) == (str(k), "1")
+    assert [e["k"] for e in st.executions_of("4")] == [1, 2]
+
+    (tmp_path / "down").mkdir()
+    down_root = _scratch_root(tmp_path / "down", monkeypatch)
+    _send_spans_to(down_root, monkeypatch, _closed_port())
+    down = _through_a_question_and_both_gates(down_root, monkeypatch)
+    assert down.status == "done", down.get("error")
+    assert [(e["step"], e["k"], e["status"]) for e in down["executions"]] == [(e["step"], e["k"], e["status"]) for e in st["executions"]]
+    assert down["telemetry"].get("sent", []) == []
+    with OtlpReceiver() as later:
+        (down_root / ".env").write_text(f"OTLP_HTTP_PORT={later.port}\n")
+        for var in ("HARNESS_ROOT", "HARNESS_PRIVATE_ROOT", "HARNESS_DATA_ROOT"):
+            monkeypatch.setenv(var, str(down_root))
+        assert cli.main(["obs", "send", "demo-feat_1"]) == 0
+    assert later.errors == []
+    assert sorted(s["spanId"] for _, s in later.spans()) == sorted(span_id(trace_of(down.data), key) for key in sent)
+
+
+def test_a_failed_step_is_sent_once_resume_has_finished_it_and_a_usage_limit_wait_under_its_execution(root, monkeypatch):
+    # Constraint: AC6, AC9, plan P1: a usage-limit wait is recorded on its execution with its start and end and sent
+    #             under it with no cost; a step that failed with a session is not sent at the failure, the `failed`
+    #             event is, and the step is sent once after `resume` finished it; the stop until the resume is a
+    #             human wait.
+    # Input: step 8 hits the usage limit once (the sleep replaced), the process of step 10 dies; telemetry to a
+    #        receiver; then one resume
+    # Expected output: after the failure no span of step 10's execution and one `failed` event naming step 10; after
+    #                  the resume done and exactly one span of exe:10:1, status done, with the state's times; one
+    #                  `stopped` span from the failed event to the resumed one; step 8's execution holds one wait with
+    #                  both times, and its span is under exe:8:1 with no cost attribute
+    import harness.orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod, "_sleep_until", lambda until: None)
+    _scenario(root, monkeypatch, {"triage": ["done"], "faults": {"8": ["rate_limit"], "10": ["die"]}})
+    layout = Layout(root)
+    with OtlpReceiver() as receiver:
+        _send_spans_to(root, monkeypatch, receiver.port)
+        st = _run(root)
+        assert (st.status, st.current) == ("failed", "10"), st.get("error")
+        at_failure = receiver.spans()
+        Orchestrator.resume(layout, "demo-feat_1", quiet=True).run()
+    st = State.load(layout.state_file("demo-feat_1"))
+    assert st.status == "done", st.get("error")
+    assert receiver.errors == []
+
+    def step_10(spans):
+        return [s for res, s in spans if res.get("step") == "10" and s["attrs"]["harness.kind"] == "execution"]
+
+    assert step_10(at_failure) == []
+    [failed] = [s for _, s in at_failure if s["attrs"].get("harness.event") == "failed"]
+    assert failed["attrs"]["harness.error"].startswith("step 10 failed")
+    [exe10] = st.executions_of("10")
+    [span10] = step_10(receiver.spans())
+    assert span10["attrs"]["harness.status"] == "done"
+    assert (int(span10["startTimeUnixNano"]), int(span10["endTimeUnixNano"])) == (_ns(exe10["started"]), _ns(exe10["ended"]))
+    [stopped] = [s for _, s in receiver.spans() if s["attrs"]["harness.kind"] == "stopped"]
+    resumed = next(e for e in st["events"] if e["event"] == "resumed")
+    assert (stopped["startTimeUnixNano"], int(stopped["endTimeUnixNano"])) == (failed["startTimeUnixNano"], _ns(resumed["at"]))
+    [exe8] = st.executions_of("8")
+    [wait] = exe8["limit_waits"]
+    assert wait["started"] and wait["ended"] and wait["until"]
+    [limit] = [s for _, s in receiver.spans() if s["attrs"]["harness.kind"] == "limit_wait"]
+    assert limit["parentSpanId"] == span_id(trace_of(st.data), "exe:8:1")
+    assert (int(limit["startTimeUnixNano"]), int(limit["endTimeUnixNano"])) == (_ns(wait["started"]), _ns(wait["ended"]))
+    assert "harness.cost_usd" not in limit["attrs"] and limit["attrs"]["harness.wait"] == "limit"
+
+
+def test_a_failed_setup_command_is_recorded_and_sent_with_its_exit_code_and_nothing_after_it(root, monkeypatch):
+    # Constraint: AC7, AC8: step 2 records each setup command that ran with its start, duration and exit code, and
+    #             sends one span per command under its execution; a failed command carries its exit code and the
+    #             commands after it, which did not run, have no record and no span.
+    # Input: the setup list `echo ok > .setup_ok`, `exit 3`, `echo never > .never`; on_question pause; telemetry to a
+    #        receiver; the run started (step 2 only)
+    # Expected output: paused at step 2; its execution holds two commands, exit 0 and 3; two setup spans under
+    #                  exe:2:1, the second marked as an error; no `.never`; an open setup question and the events
+    #                  started and paused (cause setup), both sent
+    manifest = root / "harness.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "      - echo ok > .setup_ok\n", "      - echo ok > .setup_ok\n      - exit 3\n      - echo never > .never\n"))
+    layout = Layout(root)
+    with OtlpReceiver() as receiver:
+        _send_spans_to(root, monkeypatch, receiver.port)
+        Orchestrator.start(layout, "feature-v1", "demo-feat", {"on_question": "pause"}, quiet=True)
+    st = State.load(layout.state_file("demo-feat_1"))
+    assert (st.status, st.current) == ("paused", "2"), st.get("error")
+    [exe] = st.executions_of("2")
+    assert [(c["command"], c["exit_code"]) for c in exe["setup"]] == [("echo ok > .setup_ok", 0), ("exit 3", 3)]
+    assert all(c["started"] and c["duration_s"] >= 0 for c in exe["setup"])
+    assert not (root / "worktrees" / "demo" / "demo-feat_1" / ".never").exists()
+    assert receiver.errors == []
+    setup = [s for _, s in receiver.spans() if s["attrs"]["harness.kind"] == "setup_command"]
+    assert [(s["attrs"]["harness.command"], s["attrs"]["harness.exit_code"], s["status"]["code"]) for s in setup] == [
+        ("echo ok > .setup_ok", 0, 1), ("exit 3", 3, 2)]
+    assert {s["parentSpanId"] for s in setup} == {span_id(trace_of(st.data), "exe:2:1")}
+    [question] = st["questions"]
+    assert (question["kind"], question["step"], question["released"]) == ("setup", "2", None)
+    assert [(e["event"], e.get("cause")) for e in st["events"]] == [("started", None), ("paused", "setup")]
+    assert sorted(s["attrs"]["harness.event"] for _, s in receiver.spans() if s["attrs"]["harness.kind"] == "run_event") == ["paused", "started"]

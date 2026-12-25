@@ -18,6 +18,8 @@ def test_fake_environment_with_a_private_source(tmp_path):
     assert Path(origin).resolve().is_relative_to(base.resolve())
     assert env["AGENTHUB_CLAUDE_BIN"] == str(FAKE_CLAUDE) and env["AGENTHUB_GH_BIN"] == str(FAKE_GH)
     assert Path(env["AGENTHUB_DATA_DIR"]).resolve().is_relative_to(base.resolve())
+    # the private clone's .env names the real collector; the runs of fake mode send no span to it
+    assert env["HARNESS_NO_TELEMETRY"] == "1"
 
 
 def test_fake_environment_without_a_source_is_synthetic(tmp_path):

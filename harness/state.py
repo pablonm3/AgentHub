@@ -15,6 +15,11 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def iso_of_epoch(epoch: float) -> str:
+    """A Unix time in the state's format: UTC, cut to the second."""
+    return datetime.fromtimestamp(int(epoch), timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def parse_iso(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -64,6 +69,7 @@ class State:
         defaults: dict[str, Any],
         step_ids: list[str],
     ) -> "State":
+        started = now_iso()
         data: dict[str, Any] = {
             "run_id": run_id,
             "workflow": workflow,
@@ -79,7 +85,7 @@ class State:
             "spec_revisions": 0,
             "waiting_on_human": None,
             "current": None,
-            "started": now_iso(),
+            "started": started,
             "ended": None,
             "defaults": defaults,
             "telemetry": {"active": False, "since_step": None, "reason": None},
@@ -89,6 +95,9 @@ class State:
             "steps": {sid: {"status": "pending"} for sid in step_ids},
             "executions": [],
             "gates": {},
+            # what the run's trace needs besides executions and gates (run_telemetry)
+            "events": [{"event": "started", "at": started, "step": None}],
+            "questions": [],
             "error": None,
         }
         return cls(path, data)
@@ -224,6 +233,52 @@ class State:
         self.data["ended"] = now_iso()
         if error:
             self.data["error"] = error
+        if status == "done":
+            self._event("done", at=self.data["ended"])
+        else:
+            # a blocked run is one more way of failing; its status says which
+            self._event("failed", at=self.data["ended"], status=status, error=error)
+
+    # ------------------------------------------------------------ run events and question waits
+    def _event(self, name: str, at: str | None = None, **extra: Any) -> None:
+        """Append a run event; a state written before events were recorded starts its list here."""
+        event = {"event": name, "at": at or now_iso(), "step": self.data.get("current")}
+        event.update({k: v for k, v in extra.items() if v is not None})
+        self.data.setdefault("events", []).append(event)
+
+    def pause(self, cause: str) -> None:
+        """Pause the run; `cause` is the question's kind (gate, question, setup, service) or `interrupted`."""
+        self.data["status"] = "paused"
+        self._event("paused", cause=cause)
+
+    def resume_run(self) -> None:
+        self.data["status"] = "running"
+        self._event("resumed")
+
+    def stopped_at(self) -> str | None:
+        """When the run stopped, if its last event is a pause or a failure."""
+        events = self.data.get("events") or []
+        if events and events[-1]["event"] in ("paused", "failed"):
+            return events[-1]["at"]
+        return None
+
+    def question_asked(self, pending: dict) -> None:
+        self.data.setdefault("questions", []).append(
+            {
+                "step": pending["step"],
+                "kind": pending["kind"],
+                "reason": pending["reason"],
+                "decision_file": pending["decision_file"],
+                "asked": pending["asked"],
+                "released": None,
+            }
+        )
+
+    def question_released(self) -> None:
+        """The run goes on past its open question; a state without one is left as it is."""
+        open_questions = [q for q in self.data.get("questions") or [] if q.get("released") is None]
+        if open_questions:
+            open_questions[-1]["released"] = now_iso()
 
     # ------------------------------------------------------------ derived timings
     def human_wait_seconds(self) -> float:
