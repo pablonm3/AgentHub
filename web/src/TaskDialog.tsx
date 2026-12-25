@@ -43,7 +43,7 @@ export default function TaskDialog() {
 
   if (!task) {
     return (
-      <Dialog label="Task" onClose={closeTask} zIndex={50} maxWidth={1000} darkMode>
+      <Dialog label="Task" onClose={closeTask} zIndex={50} maxWidth={1000} darkMode phoneSheet>
         <div style={{ display: 'flex', alignItems: 'center', padding: '12px 12px 12px 20px', background: dark.header }}>
           <span style={{ color: dark.sub }}>Loading the task…</span>
           <span style={{ marginLeft: 'auto' }}>
@@ -65,8 +65,9 @@ export default function TaskDialog() {
     })
 
   return (
-    <Dialog label={task.display_title} onClose={closeTask} zIndex={50} maxWidth={1000} darkMode>
+    <Dialog label={task.display_title} onClose={closeTask} zIndex={50} maxWidth={1000} darkMode phoneSheet>
       <div
+        className="ah-task-head"
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -78,7 +79,10 @@ export default function TaskDialog() {
       >
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px' }}>
           <TaskStatusPill task={task} />
-          <span style={{ fontFamily: font.mono, fontSize: 12, lineHeight: '16px', color: dark.sub, overflowWrap: 'anywhere' }}>
+          <span
+            className="ah-task-key"
+            style={{ fontFamily: font.mono, fontSize: 12, lineHeight: '16px', color: dark.sub, overflowWrap: 'anywhere' }}
+          >
             {[task.ticket_key ?? 'No ticket', user?.name ?? task.ai_user_id].join(' · ')}
           </span>
           <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -249,6 +253,7 @@ function Chat({
   return (
     // column-reverse keeps the view pinned to the newest message.
     <div
+      className="ah-chat"
       style={{
         height: '54vh',
         minHeight: 260,
@@ -458,13 +463,27 @@ function MessageBox({ task }: { task: Task }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px 12px 20px', background: dark.footer, borderTop: `1px solid ${dark.line}` }}>
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
-        <span aria-hidden="true" style={{ paddingBottom: 10, color: dark.cmd, fontFamily: font.mono, fontSize: 14, fontWeight: 700 }}>
+    <div
+      className="ah-msg"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        padding: '10px 12px 12px 20px',
+        background: dark.footer,
+        borderTop: `1px solid ${dark.line}`,
+      }}
+    >
+      <div className="ah-msg-row" style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
+        <span
+          aria-hidden="true"
+          className="ah-msg-prompt"
+          style={{ paddingBottom: 10, color: dark.cmd, fontFamily: font.mono, fontSize: 14, fontWeight: 700 }}
+        >
           ❯
         </span>
         <textarea
-          className="wb-term-input"
+          className="wb-term-input ah-msg-field"
           aria-label="Message for the AI user"
           placeholder={
             task.status === 'running'

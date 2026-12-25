@@ -127,7 +127,7 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
     <div
       role="button"
       tabIndex={0}
-      className="wb-row"
+      className="wb-row ah-task-row"
       aria-label={`Open task ${task.display_title}`}
       onClick={() => openTask(task.id)}
       onKeyDown={(e) => {
@@ -152,10 +152,10 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
         opacity: archived ? 0.75 : 1,
       }}
     >
-      <span style={{ flex: '0 0 150px', display: 'flex' }}>
+      <span className="ah-task-status" style={{ flex: '0 0 150px', display: 'flex' }}>
         <TaskStatusPill task={task} />
       </span>
-      <span style={{ flex: '2 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <span className="ah-task-title" style={{ flex: '2 1 260px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span style={{ fontSize: 15, lineHeight: '20px', fontWeight: 600 }}>
           {archived ? (
             <span>{task.display_title}</span>
@@ -200,6 +200,7 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
       </span>
       <span
         title="Model"
+        className="ah-task-model"
         style={{
           flex: '0 0 auto',
           padding: '2px 8px',
@@ -213,14 +214,15 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
       >
         {task.model}
       </span>
-      <Timer task={task} style={{ flex: '0 0 64px', color: color.ink2, fontSize: 13 }} />
+      <Timer task={task} className="ah-task-timer" style={{ flex: '0 0 64px', color: color.ink2, fontSize: 13 }} />
       <TokenCounts
         session={task.session_tokens}
         harness={task.harness_tokens}
         memory={task.memory_flush_tokens}
+        className="ah-task-tokens"
         style={{ flex: '0 0 auto', color: color.ink2 }}
       />
-      <span style={{ flex: '0 0 72px', display: 'flex', justifyContent: 'flex-end' }}>
+      <span className="ah-task-stop" style={{ flex: '0 0 72px', display: 'flex', justifyContent: 'flex-end' }}>
         {task.status === 'running' && (
           <Button
             kind="outline"
@@ -235,7 +237,7 @@ function TaskRow({ task, user }: { task: Task; user: User | undefined }) {
           </Button>
         )}
       </span>
-      <ChevronIcon />
+      <ChevronIcon className="ah-wide-only" />
     </div>
   )
 }

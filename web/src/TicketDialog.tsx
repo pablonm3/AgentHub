@@ -103,16 +103,19 @@ export default function TicketDialog() {
         <EditableTitle value={ticket.title} ariaLabel="Edit ticket title" onSave={(title) => save({ title })} />
       </h2>
       <CreatedBy ticket={ticket} />
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '24px 32px', padding: '20px 24px 24px' }}>
-        <div style={{ flex: '999 1 380px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 22 }}>
+      {/* on a phone the side block comes between the description and the comments (phone.css) */}
+      <div className="ah-ticket-body" style={{ display: 'flex', flexWrap: 'wrap', gap: '24px 32px', padding: '20px 24px 24px' }}>
+        <div className="ah-ticket-main" style={{ flex: '999 1 380px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 22 }}>
           <Description text={ticket.description} onSave={(description) => save({ description })} />
           {detail ? (
             <Comments detail={detail} users={boot.users} handles={handles} />
           ) : (
-            <p style={{ margin: 0, color: color.muted }}>Loading comments…</p>
+            <p className="ah-ticket-comments" style={{ margin: 0, color: color.muted }}>
+              Loading comments…
+            </p>
           )}
         </div>
-        <aside style={{ flex: '1 1 280px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 22 }}>
+        <aside className="ah-ticket-side" style={{ flex: '1 1 280px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 22 }}>
           <Section title="Stage">
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {boot.stages.map((g) => {
@@ -288,7 +291,7 @@ function Comments({ detail, users, handles }: { detail: TicketDetail; users: Use
   }
 
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <section className="ah-ticket-comments" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <h3 style={sectionHeading}>{n === 1 ? '1 comment' : `${n} comments`}</h3>
       {n === 0 && <p style={{ margin: 0, color: color.muted }}>No comments yet. Start the thread below.</p>}
       {comments.map((c) => (

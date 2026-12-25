@@ -126,12 +126,13 @@ function KnowledgeCard({ base, names }: { base: KnowledgeBaseRef; names: string[
         ) : names.length === 0 ? (
           <p style={mutedLine}>No files yet.</p>
         ) : (
-          <ul style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: 0, padding: 0, listStyle: 'none' }}>
+          <ul className="ah-file-list" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: 0, padding: 0, listStyle: 'none' }}>
             {names.map((name) => (
               <li key={name}>
                 <Button
                   kind={name === openName ? 'primary' : 'outline'}
                   compact
+                  className="ah-file-name"
                   aria-pressed={name === openName}
                   onClick={() => void open(name)}
                   style={{ fontFamily: font.mono, fontWeight: 500 }}
