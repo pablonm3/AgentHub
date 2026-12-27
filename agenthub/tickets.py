@@ -208,10 +208,9 @@ class Tickets:
             fields["assignee_id"] = new_assignee["id"]
         if fields:
             now = now_iso()
-            if fields.get("stage", ticket["stage"]) != ticket["stage"]:
-                fields.update(_stage_times(fields["stage"], now))
-                if ticket["stage"] == ARCHIVED and "position" not in fields:
-                    fields["position"] = self._end_position(fields["stage"])
+            stage_moved = "stage" in fields and fields["stage"] != ticket["stage"]
+            if stage_moved:
+                self._on_stage_move(ticket["stage"], fields, now)
             fields["updated_at"] = now
             self.db.run(
                 f"UPDATE tickets SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
@@ -226,12 +225,18 @@ class Tickets:
         """The position after the last ticket of the stage: the end of its column."""
         return (self.db.value("SELECT MAX(position) FROM tickets WHERE stage = ?", (stage,)) or 0) + 1
 
+    def _on_stage_move(self, old_stage: str, fields: dict, now: str) -> None:
+        """A move to another stage: the Done and archive times follow the new stage; a ticket leaving the archive
+        goes to the end of its column unless the move gives a position."""
+        stage = fields["stage"]
+        fields["done_at"] = now if stage == DONE else None
+        fields["archived_at"] = now if stage == ARCHIVED else None
+        if old_stage == ARCHIVED and "position" not in fields:
+            fields["position"] = self._end_position(stage)
+
     def archive_due(self) -> list[int]:
         """Archive every ticket that has been in Done for ARCHIVE_AFTER; the ids archived (AC1, AC4, AC5)."""
-        # A Done ticket without done_at was put there by a version that did not record it: every Done ticket at
-        # the first start on a version 4 file, or one moved while a deploy had gone back. Its week counts from its
-        # last change, which is never earlier than its entry into Done; from now on the time stays fixed.
-        self.db.run("UPDATE tickets SET done_at = updated_at WHERE stage = ? AND done_at IS NULL", (DONE,))
+        self._fill_missing_done_at()
         now = datetime.now(timezone.utc)
         stamp = iso(now)
         due = self.db.all(
@@ -248,6 +253,12 @@ class Tickets:
                 archived.append(row["id"])
                 self.hub.events.publish("tickets", row["id"])
         return archived
+
+    def _fill_missing_done_at(self) -> None:
+        """Done tickets written by a version that did not record done_at count their week from their last change."""
+        # Every Done ticket at the first start on a version 4 file, or one moved while a deploy had gone back. The
+        # last change is never earlier than the entry into Done; from now on the time stays fixed.
+        self.db.run("UPDATE tickets SET done_at = updated_at WHERE stage = ? AND done_at IS NULL", (DONE,))
 
     def hand_over(self, ticket: dict, ai: dict) -> tuple[dict, bool]:
         """Give the whole ticket to the AI user: its open task on the ticket, else a new task (AC4, AC45)."""
@@ -513,11 +524,6 @@ class Tickets:
         self.db.set_setting("activity_seen_comment_id", str(newest))
         self.hub.events.publish("activity")
         return 0
-
-
-def _stage_times(stage: str, now: str) -> dict:
-    """done_at and archived_at of a ticket that has just moved to `stage`."""
-    return {"done_at": now if stage == DONE else None, "archived_at": now if stage == ARCHIVED else None}
 
 
 def _task_ref(t: dict, users: dict) -> dict:
