@@ -251,7 +251,7 @@ class Tickets:
         comment = self.db.one("SELECT * FROM comments WHERE id = ?", (comment_id,))
         delivered, started = ([], [])
         if author["kind"] == "human":  # an AI user's comment starts nothing and answers nothing
-            self.answered_by_comment(comment)
+            self.mark_answered_before(comment)
             delivered, started = self.route_comment(ticket, comment, reply_row)
         self.hub.events.publish("tickets", ticket_id)
         return self.comment_view(comment), delivered, started
@@ -478,21 +478,28 @@ class Tickets:
         self.hub.events.publish("activity")
         return 0
 
-    def answered_by_comment(self, comment: dict) -> None:
-        """Pablo's comment answers every AI comment posted on its ticket before it, whoever posted it."""
-        self._mark_answered("ticket_id = ? AND id < ?", (comment["ticket_id"], comment["id"]))
+    def mark_answered_before(self, comment: dict) -> None:
+        """Pablo's comment answers every AI comment posted on its ticket before it, whoever posted it.
 
-    def answered_in_chat(self, task_id: int) -> None:
-        """Pablo's message in a task's chat answers what that task has posted so far; other tasks' comments stay."""
-        self._mark_answered("task_id = ?", (task_id,))
-
-    def _mark_answered(self, where: str, args: tuple) -> None:
-        """An answered comment leaves Activity and stays on its ticket."""
+        An answered comment leaves Activity and stays on its ticket.
+        """
         changed = self.db.run(
-            f"UPDATE comments SET answered = 1 WHERE {where} AND answered = 0"
+            "UPDATE comments SET answered = 1 WHERE ticket_id = ? AND id < ? AND answered = 0"
             " AND author_id IN (SELECT id FROM users WHERE kind = 'ai')",
-            args,
+            (comment["ticket_id"], comment["id"]),
         )
+        self._publish_if_changed(changed)
+
+    def mark_task_comments_answered(self, task_id: int) -> None:
+        """Pablo's message in a task's chat answers what that task has posted so far; other tasks' comments stay."""
+        changed = self.db.run(
+            "UPDATE comments SET answered = 1 WHERE task_id = ? AND answered = 0"
+            " AND author_id IN (SELECT id FROM users WHERE kind = 'ai')",
+            (task_id,),
+        )
+        self._publish_if_changed(changed)
+
+    def _publish_if_changed(self, changed: int) -> None:
         if changed:
             self.hub.events.publish("activity")
 

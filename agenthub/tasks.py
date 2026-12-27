@@ -274,7 +274,7 @@ class Tasks:
                 raise HubError("this task is archived and takes no further messages", 409)
             self.add_event(task_id, kind, text, comment_id=comment_id, queued=True, from_task_id=from_task_id)
             if kind == "user" and comment_id is None:  # Pablo wrote in the chat itself
-                self.hub.tickets.answered_in_chat(task_id)
+                self.hub.tickets.mark_task_comments_answered(task_id)
             if task["status"] != "running":  # also while a stopped turn is still finishing
                 self._set_status(task_id, "running", reason=None)
             if task_id not in self._active:
