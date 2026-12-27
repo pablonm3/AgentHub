@@ -167,6 +167,10 @@ export interface Ticket {
   created_by_task_id: number | null
   created_at: string
   updated_at: string
+  /** When the ticket last entered Done; null in any other stage. */
+  done_at: string | null
+  /** When the ticket was archived; null unless `stage` is `archived`. */
+  archived_at: string | null
 }
 
 export interface TicketDetail extends Ticket {

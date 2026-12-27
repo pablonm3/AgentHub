@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import ActivityPage from './ActivityPage'
 import AddTicketForm, { NewProjectFields } from './AddTicketForm'
 import App from './App'
-import Board from './Board'
+import Board, { ArchivedTickets } from './Board'
 import DescriptionField from './DescriptionField'
 import { KnowledgeFileEditor, editorKey } from './KnowledgeBases'
 import NewTaskForm from './NewTaskForm'
@@ -170,6 +170,8 @@ const ticket: Ticket = {
   created_by_task_id: null,
   created_at: '2026-11-23T10:00:00Z',
   updated_at: '2026-11-23T10:05:00Z',
+  done_at: null,
+  archived_at: null,
 }
 
 const plain = { child_task: null, in_activity: 1, kind: 'comment' as const }
@@ -610,6 +612,86 @@ describe('who created a ticket', () => {
     const line = createdByLine(renderToStaticMarkup(<TicketDialog />))
     expect(text(line).trim()).toBe('Created by Pablo')
     expect(line).not.toContain('<button')
+  })
+})
+
+describe('the ticket archive', () => {
+  // AH-2 was archived two days ago and AH-3 an hour ago; the fixture ticket AH-1 is on the board.
+  const older: Ticket = { ...ticket, id: 2, key: 'AH-2', title: 'Old cleanup', stage: 'archived', archived_at: new Date(NOW - 2 * 86_400_000).toISOString() }
+  const newer: Ticket = { ...ticket, id: 3, key: 'AH-3', title: 'Recent cleanup', stage: 'archived', archived_at: new Date(NOW - 3_600_000).toISOString() }
+
+  /** The labels of the pressed buttons in a piece of markup. */
+  const pressed = (html: string) =>
+    (html.match(/<button[^>]*aria-pressed="true"[^>]*>[^<]*<\/button>/g) ?? []).map((b) => text(b).trim())
+
+  async function withArchived(check: () => Promise<void> | void) {
+    const saved = answers['GET /api/tickets']
+    try {
+      answers['GET /api/tickets'] = { tickets: [ticket, older, newer] }
+      answers['GET /api/tickets/3'] = { ...ticketDetail, ...newer }
+      await loadTickets()
+      await check()
+    } finally {
+      answers['GET /api/tickets'] = saved
+      delete answers['GET /api/tickets/3']
+      await loadTickets()
+    }
+  }
+
+  it('leaves archived tickets out of the columns and the count, and counts them on the Archived button', async () => {
+    // AC7
+    await withArchived(() => {
+      const html = renderToStaticMarkup(<Board />)
+      const page = text(html)
+      expect(page).toContain('1 card across 5 stages')
+      expect(page).toContain('Add retries')
+      expect(page).not.toContain('Old cleanup')
+      expect(page).not.toContain('Recent cleanup')
+      expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*>Archived<span[^>]*>2<\/span><\/button>/)
+    })
+  })
+
+  it('lists the archived tickets only, newest first, each with its archive time and no "Add a card"', () => {
+    // AC8
+    const page = text(renderToStaticMarkup(<ArchivedTickets tickets={[ticket, older, newer]} users={boot.users} />))
+    expect(page).toContain('Recent cleanup')
+    expect(page.indexOf('Recent cleanup')).toBeLessThan(page.indexOf('Old cleanup'))
+    expect(page).toContain('Archived 1 h ago')
+    expect(page).not.toContain('Add retries')
+    expect(page).not.toContain('Add a card')
+  })
+
+  it('says how a ticket gets into the archive when it is empty', () => {
+    const page = text(renderToStaticMarkup(<ArchivedTickets tickets={[ticket]} users={boot.users} />))
+    expect(page).toContain('No archived tickets. A ticket moves here 7 days after it enters Done')
+  })
+
+  it('names an archived ticket in its dialog, with no stage pressed and no Archive button, and shows all of it', async () => {
+    // AC8, AC10: a stage button moves the ticket back
+    await withArchived(async () => {
+      openTicket(3)
+      await loadTicketDetail()
+      const html = renderToStaticMarkup(<TicketDialog />)
+      const page = text(html)
+      expect(html).toMatch(/>AH-3<\/span><span[^>]*>Archived<\/span>/)
+      expect(page).toContain('Archived 1 h ago. Pick a stage to move it back to the board.')
+      expect(pressed(html)).toEqual([])
+      for (const name of ['Backlog', 'To do', 'In progress', 'In review', 'Done']) expect(buttons(html)).toContain(name)
+      expect(buttons(html)).not.toContain('Archive')
+      expect(page).toContain('Retry failed deliveries.')
+      expect(page).toContain('4 comments')
+      expect(page).toContain('Check the deploy') // the Tasks block
+    })
+  })
+
+  it('offers Archive in the dialog of a ticket on the board', async () => {
+    // AC6
+    openTicket(1)
+    await loadTicketDetail()
+    const html = renderToStaticMarkup(<TicketDialog />)
+    expect(pressed(html)).toEqual(['In progress'])
+    expect(buttons(html)).toContain('Archive')
+    expect(text(html)).not.toContain('Pick a stage to move it back')
   })
 })
 

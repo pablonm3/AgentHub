@@ -8,9 +8,11 @@ in the Activity tab. An AI user can also give a piece of work to another AI user
 (`agenthub task create`); the child's questions, gates and result go back to the task that asked,
 which answers them itself or asks Pablo. An AI user can file a finding as a ticket for Pablo
 (`agenthub ticket create`), which starts no work until he assigns it; every ticket shows on its card
-and in its dialog whether Pablo or an AI user created it. Tasks are saved in a database, so they
-stop and continue later; the Tasks page shows each task's status, title, model, working time, token
-use, parent and child tasks.
+and in its dialog whether Pablo or an AI user created it. A ticket leaves the board for the archive 7
+days after it entered Done, or at once when Pablo archives it from its card; the Board tab lists the
+archived tickets under "Archived", and one can be moved back to a stage. Tasks are saved in a
+database, so they stop and continue later; the Tasks page shows each task's status, title, model,
+working time, token use, parent and child tasks.
 
 Each AI user has a knowledge base, and a shared one is loaded into every task of every AI user (md
 files in `private/knowledge/`, edited in Settings). When a task becomes done, a memory flush — one
@@ -66,6 +68,8 @@ uv run agenthub serve            # http://127.0.0.1:8787 (another port: --port <
 
 Open `http://127.0.0.1:8787`. Ctrl+C stops the server; a task that was running is shown as waiting
 on the user after the next start, and a message continues it. The server listens on 127.0.0.1 only.
+At every start, and then every 10 minutes (`AGENTHUB_ARCHIVE_CHECK_S`, in seconds, default 600), the
+server archives the tickets that have been in Done for 7 days.
 
 Tasks use the Claude login stored on this machine; the Settings page shows whether it is valid. A
 task session ignores the settings and skills in `~/.claude`, and AgentHub never writes there.

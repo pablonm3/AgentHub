@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { api, type Comment, type Task, type Ticket, type TicketDetail, type TicketPatch, type User } from './api'
 import CommentBox from './CommentBox'
 import DescriptionField from './DescriptionField'
-import { positionFor } from './lib/board'
+import { ARCHIVED, positionFor } from './lib/board'
 import { deliveryLine } from './lib/delivery'
 import { formatRelative, repoWebUrl } from './lib/format'
 import { knowledgeLines } from './lib/knowledgeLine'
@@ -66,7 +66,8 @@ export default function TicketDialog() {
     )
   }
 
-  const stageName = boot.stages.find((g) => g.id === ticket.stage)?.name ?? ticket.stage
+  const archived = ticket.stage === ARCHIVED
+  const stageName = archived ? 'Archived' : (boot.stages.find((g) => g.id === ticket.stage)?.name ?? ticket.stage)
 
   return (
     <Dialog label={ticket.title} onClose={closeTicket} maxWidth={960}>
@@ -143,6 +144,21 @@ export default function TicketDialog() {
                 )
               })}
             </div>
+            {archived ? (
+              <p style={{ margin: 0, color: color.muted, fontSize: 13, lineHeight: '18px' }}>
+                Archived{ticket.archived_at ? ` ${formatRelative(ticket.archived_at, serverNow())}` : ''}. Pick a stage
+                to move it back to the board.
+              </p>
+            ) : (
+              <Button
+                kind="outline"
+                compact
+                onClick={() => saveInBackground({ stage: ARCHIVED })}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                Archive
+              </Button>
+            )}
           </Section>
           <Section title="Assigned to">
             <Select
