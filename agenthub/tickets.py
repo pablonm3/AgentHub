@@ -3,6 +3,7 @@
 An AI user has at most one open task on a ticket: assignment, mention and a child task created by
 another task's session all find that task and hand it the input, or start a task when there is none
 (AC4, AC8, AC38, AC45). A comment posted by a task that answers to a parent task is not listed in Activity.
+An AI comment leaves Activity once Pablo answers it: by a comment on its ticket, or a message in its task's chat.
 A comment of kind `knowledge` is AgentHub's note about a knowledge base change of one task: it is never
 part of what an AI user is given (a ticket handed over, `agenthub search`).
 """
@@ -249,7 +250,8 @@ class Tickets:
         )
         comment = self.db.one("SELECT * FROM comments WHERE id = ?", (comment_id,))
         delivered, started = ([], [])
-        if author["kind"] == "human":  # a mention inside an AI user's comment starts nothing
+        if author["kind"] == "human":  # an AI user's comment starts nothing and answers nothing
+            self.answered_by_comment(comment)
             delivered, started = self.route_comment(ticket, comment, reply_row)
         self.hub.events.publish("tickets", ticket_id)
         return self.comment_view(comment), delivered, started
@@ -449,10 +451,12 @@ class Tickets:
 
     # ================================================================ Activity
     def activity(self) -> tuple[list[dict], int]:
-        """AI comments listed in Activity, newest first, and how many arrived since Pablo last opened the tab (AC23, AC24)."""
+        """AI comments listed in Activity (not answered yet), newest first, and how many of them arrived since Pablo
+        last opened the tab (AC23, AC24)."""
         rows = self.db.all(
             "SELECT c.*, k.title AS ticket_title FROM comments c JOIN users u ON u.id = c.author_id"
-            " JOIN tickets k ON k.id = c.ticket_id WHERE u.kind = 'ai' AND c.in_activity = 1 ORDER BY c.id DESC"
+            " JOIN tickets k ON k.id = c.ticket_id WHERE u.kind = 'ai' AND c.in_activity = 1 AND c.answered = 0"
+            " ORDER BY c.id DESC"
         )
         seen = int(self.db.setting("activity_seen_comment_id") or 0)
         items = []
@@ -473,6 +477,24 @@ class Tickets:
         self.db.set_setting("activity_seen_comment_id", str(newest))
         self.hub.events.publish("activity")
         return 0
+
+    def answered_by_comment(self, comment: dict) -> None:
+        """Pablo's comment answers every AI comment posted on its ticket before it, whoever posted it."""
+        self._mark_answered("ticket_id = ? AND id < ?", (comment["ticket_id"], comment["id"]))
+
+    def answered_in_chat(self, task_id: int) -> None:
+        """Pablo's message in a task's chat answers what that task has posted so far; other tasks' comments stay."""
+        self._mark_answered("task_id = ?", (task_id,))
+
+    def _mark_answered(self, where: str, args: tuple) -> None:
+        """An answered comment leaves Activity and stays on its ticket."""
+        changed = self.db.run(
+            f"UPDATE comments SET answered = 1 WHERE {where} AND answered = 0"
+            " AND author_id IN (SELECT id FROM users WHERE kind = 'ai')",
+            args,
+        )
+        if changed:
+            self.hub.events.publish("activity")
 
 
 def _task_ref(t: dict, users: dict) -> dict:

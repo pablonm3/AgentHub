@@ -450,10 +450,147 @@ def test_activity_counts_unseen_until_seen(app):
     assert a["unseen"] == 1 and a["items"][0]["ai_user_id"] == "engineer" and a["items"][0]["ticket"]["key"] == f"AH-{t['id']}"
     assert app.post("/api/activity/seen")["unseen"] == 0
     assert app.get("/api/activity")["unseen"] == 0
+    first = a["items"][0]["comment"]["id"]
     app.comment(t["id"], "more")
     app.wait_idle()
     items = app.get("/api/activity")
-    assert items["unseen"] == 1 and items["items"][0]["comment"]["id"] > items["items"][1]["comment"]["id"]
+    assert items["unseen"] == 1 and [i["comment"]["id"] > first for i in items["items"]] == [True]  # only the AI's answer
+
+
+# ---------------------------------------------------------------- Activity lists what Pablo has not answered yet
+def _listed(app) -> list[int]:
+    return [i["comment"]["id"] for i in app.get("/api/activity")["items"]]
+
+
+def _engineer_and_devops_answer(app, ticket_id):
+    """Both AI users post an entry on the ticket after Pablo's only comment; returns their two tasks."""
+    started = app.comment(ticket_id, "@Engineer and @DevOps please look")["started"]
+    assert len(started) == 2
+    return [app.wait_task(task_id) for task_id in started]
+
+
+def test_a_comment_takes_every_earlier_entry_of_its_ticket_off_activity(app):
+    # Constraint: AC1, AC5, AC7, AC9 — Pablo's comment takes off every earlier entry of its ticket, whichever AI user
+    #             posted it and whomever he mentions; other tickets keep theirs; the answer to his comment is listed;
+    #             `unseen` counts only listed entries.
+    # Input: on ticket A an entry of Engineer and one of DevOps, on ticket B an entry of Data Scientist, none seen;
+    #        Pablo comments on A mentioning only Engineer.
+    # Expected output: right after the comment A's two entries are gone and B's stays; once Engineer answered, the
+    #                  list is Engineer's answer and B's entry, both unseen.
+    a = app.ticket("A", "body")
+    engineer, devops = _engineer_and_devops_answer(app, a["id"])
+    b = app.ticket("B", "body", assignee="data_scientist")
+    app.wait_task(b["tasks"][0]["id"])
+    before = app.get("/api/activity")
+    assert before["unseen"] == 3
+    of_a = [i["comment"]["id"] for i in before["items"] if i["ticket"]["id"] == a["id"]]
+    of_b = [i["comment"]["id"] for i in before["items"] if i["ticket"]["id"] == b["id"]]
+    assert len(of_a) == 2 and len(of_b) == 1
+    out = app.comment(a["id"], "@Engineer go on")
+    assert out["delivered_to"] == [engineer["id"]]
+    listed = _listed(app)
+    assert not set(of_a) & set(listed) and of_b[0] in listed
+    app.wait_idle()
+    after = app.get("/api/activity")
+    assert [(i["ticket"]["id"], i["task_id"]) for i in after["items"]] == [(a["id"], engineer["id"]), (b["id"], b["tasks"][0]["id"])]
+    assert after["items"][0]["comment"]["id"] > out["comment"]["id"] and after["unseen"] == 2
+    assert app.task(devops["id"])["status"] == devops["status"]
+
+
+def test_a_comment_that_reaches_no_task_still_answers_and_deletes_nothing(app):
+    # Constraint: AC2, AC11 — a comment of Pablo that no task receives takes the ticket's earlier entries off Activity
+    #             all the same; the comment stays on the ticket with its text and author, and no row is deleted.
+    # Input: an entry of Engineer; the ticket reassigned to Pablo; Pablo comments without a mention.
+    # Expected output: delivered to no task; Activity empty with unseen 0; the ticket still has the entry, answered 1,
+    #                  and one comment more than before.
+    t = app.ticket("Mine later", "body", assignee="engineer")
+    app.wait_task(t["tasks"][0]["id"])
+    entry = app.get("/api/activity")["items"][0]["comment"]
+    app.patch(f"/api/tickets/{t['id']}", {"assignee_id": "pablo"})
+    count = len(app.get(f"/api/tickets/{t['id']}")["comments"])
+    out = app.comment(t["id"], "a note for myself")
+    assert out["delivered_to"] == [] and out["started"] == []
+    assert app.get("/api/activity") == {"items": [], "unseen": 0}
+    comments = app.get(f"/api/tickets/{t['id']}")["comments"]
+    kept = next(c for c in comments if c["id"] == entry["id"])
+    assert (kept["body"], kept["author_id"], kept["answered"]) == (entry["body"], "engineer", 1)
+    assert len(comments) == count + 1
+
+
+def test_a_reply_in_activity_takes_that_entry_and_the_earlier_ones_off(app):
+    # Constraint: AC3, AC4 — a reply to an entry takes that entry and every earlier entry of the ticket off Activity,
+    #             and a reply without a mention still reaches the task that posted the entry.
+    # Input: two entries of Engineer's task on one ticket; Pablo replies to the newer one.
+    # Expected output: delivered to Engineer's task; neither entry is listed; once Engineer answered, only that answer is.
+    t = app.ticket("Reply", "body", assignee="engineer")
+    engineer = app.wait_task(t["tasks"][0]["id"])
+    first = _listed(app)[0]
+    newer = app.hub.tickets.post_ai_comment(t["id"], "engineer", "one more question", engineer["id"])
+    assert _listed(app) == [newer, first]
+    out = app.comment(t["id"], "here is the answer", reply_to=newer)
+    assert out["delivered_to"] == [engineer["id"]] and out["started"] == []
+    assert not {first, newer} & set(_listed(app))
+    app.wait_idle()
+    items = app.get("/api/activity")["items"]
+    assert [(i["task_id"], i["comment"]["id"] > out["comment"]["id"]) for i in items] == [(engineer["id"], True)]
+
+
+def test_a_chat_message_takes_only_that_tasks_entries_off(app):
+    # Constraint: AC6, AC5, AC10 (server side) — Pablo's message in a task's chat takes that task's earlier entries
+    #             off Activity, keeps another task's entry on the same ticket, and tells an open Activity tab at once.
+    # Input: an entry of Engineer's task and one of DevOps's task on one ticket; Pablo writes in Engineer's chat.
+    # Expected output: Engineer's entry gone, DevOps's listed; the first `activity` event after the message has no id
+    #                  (published by the mark, before Engineer's answer); once Engineer answered, the list is that
+    #                  answer and DevOps's entry.
+    t = app.ticket("Chat", "body")
+    engineer, devops = _engineer_and_devops_answer(app, t["id"])
+    by_task = {i["task_id"]: i["comment"]["id"] for i in app.get("/api/activity")["items"]}
+    events = app.hub.events.subscribe()
+    try:
+        app.post(f"/api/tasks/{engineer['id']}/messages", {"text": "in the chat"})
+        listed = _listed(app)
+        assert by_task[engineer["id"]] not in listed and by_task[devops["id"]] in listed
+        first_activity = next(m for m in iter(lambda: events.get(timeout=5), None) if m["topic"] == "activity")
+        assert first_activity == {"topic": "activity"}
+    finally:
+        app.hub.events.unsubscribe(events)
+    app.wait_idle()
+    items = app.get("/api/activity")["items"]
+    assert [i["task_id"] for i in items] == [engineer["id"], devops["id"]]
+    assert items[1]["comment"]["id"] == by_task[devops["id"]]
+
+
+def test_ai_users_take_no_entry_off(app):
+    # Constraint: AC8 — an AI user's comment and a message from one task to another take no entry off Activity.
+    # Input: entries of Engineer and DevOps on one ticket; an AI comment of Engineer on the ticket; a message from
+    #        Engineer's task to DevOps's task.
+    # Expected output: every earlier entry is still listed and none is answered.
+    t = app.ticket("AI only", "body")
+    engineer, devops = _engineer_and_devops_answer(app, t["id"])
+    before = _listed(app)
+    app.hub.tickets.add_comment(t["id"], "engineer", "an AI user's own comment")
+    app.hub.tasks.send(devops["id"], "a note from Engineer's task", kind="ai_user", from_task_id=engineer["id"])
+    app.wait_idle()
+    assert set(before) <= set(_listed(app))
+    assert app.hub.db.value("SELECT COUNT(*) FROM comments WHERE answered = 1") == 0
+
+
+def test_a_knowledge_note_leaves_once_pablo_writes_after_it(app):
+    # Constraint: AC14 — AgentHub's knowledge note leaves Activity like any entry: by a later comment of Pablo on the
+    #             ticket, or a later message of his in the task's chat.
+    # Input: a note of Engineer's task, then a comment of Pablo; a second note, then a chat message of Pablo.
+    # Expected output: each note is listed when posted and gone after Pablo's next words.
+    t = app.ticket("Notes", "body", assignee="engineer")
+    engineer = app.wait_task(t["tasks"][0]["id"])
+    note = app.hub.tickets.post_knowledge_comment(app.hub.tasks.get(engineer["id"]), "Knowledge base updated by Engineer: a")
+    assert note in _listed(app)
+    app.comment(t["id"], "noted")
+    assert note not in _listed(app)
+    app.wait_idle()
+    second = app.hub.tickets.post_knowledge_comment(app.hub.tasks.get(engineer["id"]), "Knowledge base updated by Engineer: b")
+    assert second in _listed(app)
+    app.post(f"/api/tasks/{engineer['id']}/messages", {"text": "seen it"})
+    assert second not in _listed(app)
 
 
 def test_default_model_preselects_new_work_and_keeps_existing(app):

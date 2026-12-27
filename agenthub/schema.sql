@@ -1,4 +1,4 @@
--- AgentHub database at version 4, applied by db.Database to an empty file (PRAGMA user_version 0).
+-- AgentHub database at version 5, applied by db.Database to an empty file (PRAGMA user_version 0).
 -- An older file is brought here by migrations/; a migrated file and a fresh one have the same tables.
 
 CREATE TABLE users (
@@ -39,6 +39,7 @@ CREATE TABLE tickets (
 -- in_activity: 0 for a comment posted by a child task while it answered to its parent task
 -- kind: comment | knowledge (written by AgentHub about a knowledge base change of the task in task_id;
 -- author_id then holds that task's AI user, because the column must name a user)
+-- answered: 1 once Pablo commented on the ticket, or wrote in the posting task's chat, after it; not listed in Activity then
 CREATE TABLE comments (
     id          INTEGER PRIMARY KEY,
     ticket_id   INTEGER NOT NULL REFERENCES tickets(id),
@@ -48,7 +49,8 @@ CREATE TABLE comments (
     reply_to_id INTEGER,
     created_at  TEXT NOT NULL,
     in_activity INTEGER NOT NULL DEFAULT 1,
-    kind        TEXT NOT NULL DEFAULT 'comment' CHECK (kind IN ('comment', 'knowledge'))
+    kind        TEXT NOT NULL DEFAULT 'comment' CHECK (kind IN ('comment', 'knowledge')),
+    answered    INTEGER NOT NULL DEFAULT 0
 );
 
 -- origin_comment_id: the comment that started a mention task, or that announces a child task (origin ai_user)

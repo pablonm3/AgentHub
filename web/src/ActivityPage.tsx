@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
-import { api, type ActivityItem, type Comment } from './api'
+import { useEffect } from 'react'
+import { api, type ActivityItem } from './api'
 import CommentBox from './CommentBox'
-import { deliveryLine } from './lib/delivery'
 import { formatRelative } from './lib/format'
 import { knowledgeLines } from './lib/knowledgeLine'
 import {
@@ -12,16 +11,14 @@ import {
   refresh,
   serverNow,
   useAppState,
-  userName,
 } from './store'
 import { color, font, pageTitle } from './theme'
 import { AgentHubBadge, Avatar, Button, EmptyState, KnowledgeNote, Markdown } from './ui'
 
-/** The comments AI users posted on tickets, newest first, each with a reply box. */
+/** The AI comments Pablo has not answered yet, newest first, each with a reply box. A reply here, a comment on the
+ *  ticket or a message in the task's chat takes them off the list (the server's rule). */
 export default function ActivityPage() {
   const { boot, activity } = useAppState()
-  // Replies sent from this page, per entry (comment id), with who received them.
-  const [sent, setSent] = useState<Record<number, Comment[]>>({})
 
   useEffect(() => {
     void markSeen()
@@ -32,8 +29,7 @@ export default function ActivityPage() {
   const now = serverNow()
 
   const reply = async (item: ActivityItem, body: string) => {
-    const result = await api.comment(item.ticket.id, body, item.comment.id)
-    setSent((prev) => ({ ...prev, [item.comment.id]: [...(prev[item.comment.id] ?? []), result.comment] }))
+    await api.comment(item.ticket.id, body, item.comment.id)
     refresh('activity', 'tasks', 'tickets')
   }
 
@@ -52,17 +48,17 @@ export default function ActivityPage() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <h1 style={pageTitle}>Activity</h1>
         <p style={{ margin: 0, color: color.muted }}>
-          What the AI users posted on tickets, newest first. Reply here without opening the ticket.
+          The AI comments you have not answered yet, newest first. A reply here, a comment on the ticket or a
+          message in the task's chat takes them off this list.
         </p>
       </div>
       {activity.length === 0 && (
-        <EmptyState>No AI comments yet.</EmptyState>
+        <EmptyState>No unanswered AI comments.</EmptyState>
       )}
       {activity.map((item) => {
         // the AI user whose task gets a reply; AgentHub's own comment is stored under that task's AI user
         const author = findUser(boot.users, item.ai_user_id) ?? findUser(boot.users, item.comment.author_id)
         const byAgentHub = item.comment.kind === 'knowledge'
-        const replies = sent[item.comment.id] ?? []
         return (
           <article
             key={item.comment.id}
@@ -116,16 +112,6 @@ export default function ActivityPage() {
                 </Button>
               </div>
             )}
-            {replies.map((r) => (
-              <div
-                key={r.id}
-                style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '8px 10px', borderRadius: 8, background: color.page }}
-              >
-                <span style={{ fontSize: 12, fontWeight: 600, color: color.ink2 }}>You replied</span>
-                <Markdown text={r.body} handles={handles} />
-                <span style={{ color: color.muted, fontSize: 12, lineHeight: '16px' }}>{deliveryLine(r, userName)}</span>
-              </div>
-            ))}
             <CommentBox
               label={`Reply to ${author?.name ?? 'this comment'}`}
               hideLabel

@@ -172,12 +172,12 @@ const ticket: Ticket = {
   updated_at: '2026-11-23T10:05:00Z',
 }
 
-const plain = { child_task: null, in_activity: 1, kind: 'comment' as const }
+const plain = { child_task: null, in_activity: 1, kind: 'comment' as const, answered: 0 }
 const comments: Comment[] = [
   { id: 10, ticket_id: 1, author_id: 'pablo', body: 'Please look, @Engineer and @DevOps', task_id: null, reply_to_id: null, created_at: '2026-11-23T10:01:00Z', delivered_to: [{ task_id: 3, ai_user_id: 'engineer' }], started: [{ task_id: 4, ai_user_id: 'devops' }], ...plain },
   { id: 11, ticket_id: 1, author_id: 'engineer', body: 'Done, see [the report](/reports/3/report.html)', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:02:00Z', delivered_to: [], started: [], ...plain },
   { id: 12, ticket_id: 1, author_id: 'pablo', body: 'Thanks', task_id: null, reply_to_id: 11, created_at: '2026-11-23T10:03:00Z', delivered_to: [], started: [], ...plain },
-  { id: 13, ticket_id: 1, author_id: 'engineer', body: 'Created a task for DevOps:\n\n> Profile the retry queue', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:04:00Z', delivered_to: [], started: [], child_task: link(childTask), in_activity: 1, kind: 'comment' },
+  { id: 13, ticket_id: 1, author_id: 'engineer', body: 'Created a task for DevOps:\n\n> Profile the retry queue', task_id: 3, reply_to_id: null, created_at: '2026-11-23T10:04:00Z', delivered_to: [], started: [], child_task: link(childTask), in_activity: 1, kind: 'comment', answered: 0 },
 ]
 
 const ticketDetail: TicketDetail = {
@@ -391,6 +391,21 @@ describe('views rendered from contract-shaped data', () => {
     const settings = text(renderToStaticMarkup(<SettingsPage />))
     expect(settings).toContain('You are the engineer.')
     expect(settings).toContain('Logged in')
+  })
+
+  it('says Activity lists the unanswered AI comments, and when none is left', async () => {
+    const saved = answers['GET /api/activity'] as ActivityList
+    try {
+      answers['GET /api/activity'] = { items: [], unseen: 0 }
+      await loadActivity()
+      const page = text(renderToStaticMarkup(<ActivityPage />))
+      expect(page).toContain('The AI comments you have not answered yet, newest first.')
+      expect(page).toContain('No unanswered AI comments.')
+      expect(page).not.toContain('No AI comments yet.')
+    } finally {
+      answers['GET /api/activity'] = saved
+      await loadActivity()
+    }
   })
 })
 
@@ -831,6 +846,7 @@ describe('knowledge base changes on the task, the ticket and in Activity', () =>
     child_task: null,
     in_activity: 1,
     kind: 'knowledge',
+    answered: 0,
   }
 
   it('shows AgentHub\'s comment in the ticket dialog under "AgentHub", highlighted, and other comments as before', async () => {

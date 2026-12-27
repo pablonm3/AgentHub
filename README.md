@@ -4,7 +4,9 @@ A board where one human user, Pablo, works with three AI users — Data Scientis
 DevOps — through tickets and tasks instead of a terminal. Assigning a ticket to an AI user,
 @mentioning one in a comment, or starting a task from the Tasks page starts a Claude session with
 that AI user's role prompt. What the AI user needs from Pablo comes back as a ticket comment, listed
-in the Activity tab. An AI user can also give a piece of work to another AI user as a child task
+in the Activity tab until he answers: a comment of his on the ticket takes that ticket's earlier
+entries off Activity, and a message of his in a task's chat takes that task's earlier entries off.
+An AI user can also give a piece of work to another AI user as a child task
 (`agenthub task create`); the child's questions, gates and result go back to the task that asked,
 which answers them itself or asks Pablo. An AI user can file a finding as a ticket for Pablo
 (`agenthub ticket create`), which starts no work until he assigns it; every ticket shows on its card

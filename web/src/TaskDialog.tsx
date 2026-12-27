@@ -6,6 +6,7 @@ import {
   applyTaskDetail,
   closeTask,
   findUser,
+  loadActivity,
   loadTasks,
   notifyOnFailure,
   openTask,
@@ -450,6 +451,7 @@ function MessageBox({ task }: { task: Task }) {
       applyTaskDetail(await api.sendMessage(task.id, body))
       setText('')
       void loadTasks()
+      void loadActivity() // the message takes this task's earlier comments off Activity
     } catch (err) {
       setError(errorMessage(err))
     } finally {

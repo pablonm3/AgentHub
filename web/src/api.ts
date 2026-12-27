@@ -144,6 +144,9 @@ export interface Comment {
   /** `knowledge`: written by AgentHub about a knowledge base change of the task in `task_id`; `author_id`
    *  then holds that task's AI user. */
   kind: 'comment' | 'knowledge'
+  /** 1 once Pablo commented on the ticket, or wrote in the posting task's chat, after it: no longer listed in
+   *  Activity. */
+  answered: number
 }
 
 export interface Ticket {
