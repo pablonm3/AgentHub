@@ -8,9 +8,10 @@ in the Activity tab. An AI user can also give a piece of work to another AI user
 (`agenthub task create`); the child's questions, gates and result go back to the task that asked,
 which answers them itself or asks Pablo. An AI user can file a finding as a ticket for Pablo
 (`agenthub ticket create`), which starts no work until he assigns it; every ticket shows on its card
-and in its dialog whether Pablo or an AI user created it. Tasks are saved in a database, so they
-stop and continue later; the Tasks page shows each task's status, title, model, working time, token
-use, parent and child tasks.
+and in its dialog whether Pablo or an AI user created it. An open ticket has its own address
+(`/tickets/AH-<number>`), which opens that ticket again in whatever stage it is by then. Tasks are
+saved in a database, so they stop and continue later; the Tasks page shows each task's status,
+title, model, working time, token use, parent and child tasks.
 
 Each AI user has a knowledge base, and a shared one is loaded into every task of every AI user (md
 files in `private/knowledge/`, edited in Settings). When a task becomes done, a memory flush — one
