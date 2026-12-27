@@ -16,7 +16,7 @@ import { color, font, pageTitle } from './theme'
 import { AgentHubBadge, Avatar, Button, EmptyState, KnowledgeNote, Markdown } from './ui'
 
 /** The AI comments Pablo has not answered yet, newest first, each with a reply box. A reply here, a comment on the
- *  ticket or a message in the task's chat takes them off the list (the server's rule). */
+ *  ticket or a message in the task's chat takes them off the list (the server marks them answered). */
 export default function ActivityPage() {
   const { boot, activity } = useAppState()
 

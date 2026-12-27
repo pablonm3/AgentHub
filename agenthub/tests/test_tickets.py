@@ -540,8 +540,8 @@ def test_a_chat_message_takes_only_that_tasks_entries_off(app):
     #             off Activity, keeps another task's entry on the same ticket, and tells an open Activity tab at once.
     # Input: an entry of Engineer's task and one of DevOps's task on one ticket; Pablo writes in Engineer's chat.
     # Expected output: Engineer's entry gone, DevOps's listed; the first `activity` event after the message has no id
-    #                  (published by the mark, before Engineer's answer); once Engineer answered, the list is that
-    #                  answer and DevOps's entry.
+    #                  (published by mark_task_comments_answered, before Engineer's answer); once Engineer answered,
+    #                  the list is that answer and DevOps's entry.
     t = app.ticket("Chat", "body")
     engineer, devops = _engineer_and_devops_answer(app, t["id"])
     by_task = {i["task_id"]: i["comment"]["id"] for i in app.get("/api/activity")["items"]}
