@@ -5,6 +5,8 @@ another task's session all find that task and hand it the input, or start a task
 (AC4, AC8, AC38, AC45). A comment posted by a task that answers to a parent task is not listed in Activity.
 A comment of kind `knowledge` is AgentHub's note about a knowledge base change of one task: it is never
 part of what an AI user is given (a ticket handed over, `agenthub search`).
+A ticket can also be in the archive (`stage` = `archived`), on no board column: by hand, or by
+`archive_due` a week after it entered Done. It leaves the archive when it is moved to one of the five stages.
 """
 
 from __future__ import annotations
@@ -12,11 +14,12 @@ from __future__ import annotations
 import json
 import re
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING
 
-from .db import now_iso
+from .db import iso, now_iso
 from .config import check_model
 from .errors import HubError
 from .tasks import ticket_key
@@ -33,6 +36,9 @@ STAGES = [
     {"id": "done", "name": "Done"},
 ]
 STAGE_IDS = [s["id"] for s in STAGES]
+DONE = "done"
+ARCHIVED = "archived"  # the archive: a place a ticket's stage can hold, not one of the board's STAGES
+ARCHIVE_AFTER = timedelta(days=7)  # time in Done before a ticket is archived
 # the only fields an AI user's session may set when it files a ticket
 SESSION_TICKET_FIELDS = ("title", "description", "project", "labels")
 MENTION_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)")
@@ -77,6 +83,8 @@ class Tickets:
             "created_by_task_id": row["created_by_task_id"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "done_at": row["done_at"],
+            "archived_at": row["archived_at"],
         }
 
     def list(self) -> list[dict]:
@@ -128,12 +136,12 @@ class Tickets:
         project_name, warning = self._resolve_project(data)
         creator_id, creator_task_id = (creating_task["ai_user_id"], creating_task["id"]) if creating_task else ("pablo", None)
         now = now_iso()
-        position = (self.db.value("SELECT MAX(position) FROM tickets WHERE stage = ?", (stage,)) or 0) + 1
         ticket_id = self.db.run(
             "INSERT INTO tickets (title, description, stage, position, assignee_id, model, project, labels, created_at,"
-            " updated_at, created_by_id, created_by_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title, str(data.get("description") or ""), stage, position, assignee["id"], model, project_name,
-             json.dumps(data.get("labels") or []), now, now, creator_id, creator_task_id),
+            " updated_at, created_by_id, created_by_task_id, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, str(data.get("description") or ""), stage, self._end_position(stage), assignee["id"], model,
+             project_name, json.dumps(data.get("labels") or []), now, now, creator_id, creator_task_id,
+             now if stage == DONE else None),
         )
         self.hub.events.publish("tickets", ticket_id)
         if assignee["kind"] == "ai":
@@ -184,7 +192,7 @@ class Tickets:
         if "description" in data:
             fields["description"] = str(data["description"] or "")
         if "stage" in data:
-            if data["stage"] not in STAGE_IDS:
+            if data["stage"] not in STAGE_IDS and data["stage"] != ARCHIVED:
                 raise HubError(f"unknown stage {data['stage']!r}", 422)
             fields["stage"] = data["stage"]
         if "position" in data:
@@ -199,7 +207,11 @@ class Tickets:
                 raise HubError("unknown assignee", 422)
             fields["assignee_id"] = new_assignee["id"]
         if fields:
-            fields["updated_at"] = now_iso()
+            now = now_iso()
+            stage_moved = "stage" in fields and fields["stage"] != ticket["stage"]
+            if stage_moved:
+                self._on_stage_move(ticket["stage"], fields, now)
+            fields["updated_at"] = now
             self.db.run(
                 f"UPDATE tickets SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
                 (*fields.values(), ticket_id),
@@ -208,6 +220,45 @@ class Tickets:
         if new_assignee is not None and new_assignee["kind"] == "ai":
             self.hand_over(self.get(ticket_id), new_assignee)
         return self.detail(ticket_id)
+
+    def _end_position(self, stage: str) -> float:
+        """The position after the last ticket of the stage: the end of its column."""
+        return (self.db.value("SELECT MAX(position) FROM tickets WHERE stage = ?", (stage,)) or 0) + 1
+
+    def _on_stage_move(self, old_stage: str, fields: dict, now: str) -> None:
+        """A move to another stage: the Done and archive times follow the new stage; a ticket leaving the archive
+        goes to the end of its column unless the move gives a position."""
+        stage = fields["stage"]
+        fields["done_at"] = now if stage == DONE else None
+        fields["archived_at"] = now if stage == ARCHIVED else None
+        if old_stage == ARCHIVED and "position" not in fields:
+            fields["position"] = self._end_position(stage)
+
+    def archive_due(self) -> list[int]:
+        """Archive every ticket that has been in Done for ARCHIVE_AFTER; the ids archived (AC1, AC4, AC5)."""
+        self._fill_missing_done_at()
+        now = datetime.now(timezone.utc)
+        stamp = iso(now)
+        due = self.db.all(
+            "SELECT id FROM tickets WHERE stage = ? AND done_at <= ? ORDER BY id", (DONE, iso(now - ARCHIVE_AFTER))
+        )
+        archived = []
+        for row in due:
+            # the stage is checked again: Pablo may have moved the ticket since the SELECT
+            changed = self.db.run(
+                "UPDATE tickets SET stage = ?, archived_at = ?, done_at = NULL, updated_at = ? WHERE id = ? AND stage = ?",
+                (ARCHIVED, stamp, stamp, row["id"], DONE),
+            )
+            if changed:
+                archived.append(row["id"])
+                self.hub.events.publish("tickets", row["id"])
+        return archived
+
+    def _fill_missing_done_at(self) -> None:
+        """Done tickets written by a version that did not record done_at count their week from their last change."""
+        # Every Done ticket at the first start on a version 4 file, or one moved while a deploy had gone back. The
+        # last change is never earlier than the entry into Done; from now on the time stays fixed.
+        self.db.run("UPDATE tickets SET done_at = updated_at WHERE stage = ? AND done_at IS NULL", (DONE,))
 
     def hand_over(self, ticket: dict, ai: dict) -> tuple[dict, bool]:
         """Give the whole ticket to the AI user: its open task on the ticket, else a new task (AC4, AC45)."""

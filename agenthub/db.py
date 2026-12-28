@@ -14,7 +14,7 @@ from .config import DEFAULT_MEMORY_FLUSH_MODEL, DEFAULT_MODEL
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS = Path(__file__).with_name("migrations")  # <version>_<name>.sql brings version - 1 to version
-VERSION = 4  # the version schema.sql creates
+VERSION = 5  # the version schema.sql creates
 ROLES = Path(__file__).parent / "prompts" / "roles"
 
 SEED_USERS = [
@@ -26,8 +26,13 @@ SEED_USERS = [
 ]
 
 
+def iso(moment: datetime) -> str:
+    """A UTC time as the database stores it: `YYYY-MM-DDTHH:MM:SSZ`, which sorts as text."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return iso(datetime.now(timezone.utc))
 
 
 def now_ms() -> int:

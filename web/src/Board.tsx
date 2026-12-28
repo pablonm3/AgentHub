@@ -1,7 +1,8 @@
 import { useRef, useState, type DragEvent } from 'react'
 import { api, type Ticket, type User } from './api'
 import AddTicketForm from './AddTicketForm'
-import { cardsOf, isAlreadyAt, positionFor } from './lib/board'
+import { archivedCards, cardsOf, isAlreadyAt, onBoard, positionFor } from './lib/board'
+import { formatRelative } from './lib/format'
 import {
   applyTicketDetail,
   findUser,
@@ -9,6 +10,7 @@ import {
   moveTicketLocally,
   notifyError,
   openTicket,
+  serverNow,
   useAppState,
   userName,
 } from './store'
@@ -34,13 +36,15 @@ export function moveTicket(tickets: Ticket[], id: number, stage: string, beforeI
 export default function Board() {
   const { boot, tickets } = useAppState()
   const [addingIn, setAddingIn] = useState<string | null>(null)
+  const [showArchived, setShowArchived] = useState(false)
   const [dragging, setDragging] = useState<number | null>(null)
   const [dragOver, setDragOver] = useState<string | null>(null)
   const dragId = useRef<number | null>(null)
 
   if (!boot) return null
   const stages = boot.stages
-  const total = tickets.length
+  const total = onBoard(tickets).length
+  const archivedCount = tickets.length - total
 
   const endDrag = () => {
     dragId.current = null
@@ -71,35 +75,112 @@ export default function Board() {
             {total} {total === 1 ? 'card' : 'cards'} across {stages.length} stages
           </p>
         </div>
-        <p style={{ margin: 0, color: color.muted, fontSize: 13 }}>
-          Drag a card to another stage, or open it to move, assign and comment.
-        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: '8px 16px' }}>
+          <p style={{ margin: 0, color: color.muted, fontSize: 13 }}>
+            {showArchived
+              ? 'Open an archived ticket to read it, or to move it back to a stage.'
+              : 'Drag a card to another stage, or open it to move, assign and comment.'}
+          </p>
+          <ArchivedToggle on={showArchived} count={archivedCount} onClick={() => setShowArchived(!showArchived)} />
+        </div>
       </div>
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, padding: '0 24px 32px', overflowX: 'auto' }}>
-        {stages.map((stage) => (
-          <Column
-            key={stage.id}
-            stage={stage}
-            cards={cardsOf(tickets, stage.id)}
-            users={boot.users}
-            onAdd={() => setAddingIn(stage.id)}
-            highlighted={dragging !== null && dragOver === stage.id}
-            fadedId={dragging}
-            onDragOverColumn={() => {
-              if (dragOver !== stage.id) setDragOver(stage.id)
-            }}
-            onDragStartCard={(ticket) => {
-              dragId.current = ticket.id
-              // Fade only after the browser has captured the drag image; the ref holds the id meanwhile.
-              window.setTimeout(() => setDragging(ticket.id), 0)
-            }}
-            onDragEnd={endDrag}
-            onDrop={(beforeId) => drop(stage.id, beforeId)}
-          />
-        ))}
-      </div>
+      {showArchived ? (
+        <ArchivedTickets tickets={tickets} users={boot.users} />
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, padding: '0 24px 32px', overflowX: 'auto' }}>
+          {stages.map((stage) => (
+            <Column
+              key={stage.id}
+              stage={stage}
+              cards={cardsOf(tickets, stage.id)}
+              users={boot.users}
+              onAdd={() => setAddingIn(stage.id)}
+              highlighted={dragging !== null && dragOver === stage.id}
+              fadedId={dragging}
+              onDragOverColumn={() => {
+                if (dragOver !== stage.id) setDragOver(stage.id)
+              }}
+              onDragStartCard={(ticket) => {
+                dragId.current = ticket.id
+                // Fade only after the browser has captured the drag image; the ref holds the id meanwhile.
+                window.setTimeout(() => setDragging(ticket.id), 0)
+              }}
+              onDragEnd={endDrag}
+              onDrop={(beforeId) => drop(stage.id, beforeId)}
+            />
+          ))}
+        </div>
+      )}
       {addingIn !== null && <AddTicketForm stageId={addingIn} onClose={() => setAddingIn(null)} />}
     </main>
+  )
+}
+
+/** The header button that shows the archived tickets in place of the columns, with their number. */
+function ArchivedToggle({ on, count, onClick }: { on: boolean; count: number; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="wb-ghost"
+      aria-pressed={on}
+      onClick={onClick}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 8,
+        minHeight: 44,
+        padding: '0 14px',
+        border: `1px solid ${on ? color.ink : color.line}`,
+        borderRadius: 999,
+        background: on ? color.ink : color.surface,
+        color: on ? '#FFFFFF' : color.ink,
+        fontSize: 13,
+        fontWeight: 600,
+      }}
+    >
+      Archived
+      <span
+        style={{
+          minWidth: 22,
+          padding: '1px 7px',
+          borderRadius: 999,
+          background: on ? color.ink2 : color.chip,
+          color: on ? '#FFFFFF' : color.ink2,
+          fontSize: 12,
+          lineHeight: '16px',
+          textAlign: 'center',
+        }}
+      >
+        {count}
+      </span>
+    </button>
+  )
+}
+
+/** The archived tickets, the most recently archived first; a card opens its dialog, as on the board. */
+export function ArchivedTickets({ tickets, users }: { tickets: Ticket[]; users: User[] }) {
+  const cards = archivedCards(tickets)
+  const now = serverNow()
+  return (
+    <section aria-label="Archived" style={{ padding: '0 24px 32px' }}>
+      {cards.length === 0 ? (
+        <EmptyState>
+          No archived tickets. A ticket moves here 7 days after it enters Done, or when you archive it from its card.
+        </EmptyState>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(256px, 100%), 1fr))', gap: 10 }}>
+          {cards.map((ticket) => (
+            <Card
+              key={ticket.id}
+              ticket={ticket}
+              assignee={findUser(users, ticket.assignee_id)}
+              creator={findUser(users, ticket.created_by_id)}
+              note={ticket.archived_at ? `Archived ${formatRelative(ticket.archived_at, now)}` : 'Archived'}
+            />
+          ))}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -225,11 +306,13 @@ function Column({
   )
 }
 
+/** A ticket's card; draggable only when given the drag handlers (a board column gives them, the archive does not). */
 function Card({
   ticket,
   assignee,
   creator,
-  faded,
+  faded = false,
+  note,
   onDragStart,
   onDragEnd,
   onDrop,
@@ -237,19 +320,22 @@ function Card({
   ticket: Ticket
   assignee: User | undefined
   creator: User | undefined
-  faded: boolean
-  onDragStart: (e: DragEvent) => void
-  onDragEnd: () => void
-  onDrop: (e: DragEvent) => void
+  faded?: boolean
+  /** A muted line under the card's details. */
+  note?: string
+  onDragStart?: (e: DragEvent) => void
+  onDragEnd?: () => void
+  onDrop?: (e: DragEvent) => void
 }) {
   const chips = [...(ticket.project ? [ticket.project] : []), ...(ticket.labels ?? [])]
+  const draggable = onDragStart !== undefined
   return (
     <div
       className="wb-card"
-      draggable
+      draggable={draggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={onDrop ? (e: DragEvent) => e.preventDefault() : undefined}
       onDrop={onDrop}
       style={{
         display: 'flex',
@@ -259,7 +345,7 @@ function Card({
         background: color.surface,
         border: `1px solid ${color.line}`,
         borderRadius: 10,
-        cursor: 'grab',
+        cursor: draggable ? 'grab' : undefined,
         opacity: faded ? 0.4 : 1,
       }}
     >
@@ -324,6 +410,7 @@ function Card({
           <Avatar user={assignee} size={26} />
         </div>
       </div>
+      {note && <span style={{ color: color.muted, fontSize: 12, lineHeight: '16px' }}>{note}</span>}
     </div>
   )
 }

@@ -17,6 +17,7 @@ from .projects import Projects
 from .reports import Reports
 from .sessions import Sessions
 from .tasks import Tasks
+from .ticket_archive import TicketArchiver
 from .tickets import Tickets
 from .usage import Usage
 
@@ -37,6 +38,7 @@ class Hub:
         self.reports = Reports(self)
         self.tasks = Tasks(self)
         self.tickets = Tickets(self)
+        self.ticket_archiver = TicketArchiver(self)
         self.children = ChildTasks(self)
         self.ui_bridge = UIBridge(self)
         self.flush_log = FlushLog(self)
@@ -51,8 +53,10 @@ class Hub:
         self.flush_log.close_interrupted()  # before any turn can end and start a flush
         live = self.ui_bridge.recover()
         self.tasks.recover(live)
+        self.ticket_archiver.start()  # archives what came due while the app was down, then keeps checking
 
     def shutdown(self) -> None:
+        self.ticket_archiver.shutdown()
         self.memory_flush.shutdown()
         self.tasks.shutdown()
         self.ui_bridge.shutdown()

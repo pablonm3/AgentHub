@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardsOf, positionFor } from './board'
+import { ARCHIVED, archivedCards, cardsOf, onBoard, positionFor } from './board'
 
 const cards = [
   { id: 1, stage: 'todo', position: 2 },
@@ -29,5 +29,24 @@ describe('positionFor', () => {
   it('ignores the moving card itself when it stays in its column', () => {
     expect(positionFor(cards, 2, 'todo', 3)).toBe(2.5)
     expect(positionFor(cards, 3, 'todo', null)).toBe(3)
+  })
+})
+
+describe('the archive', () => {
+  const withArchive = [
+    { id: 1, stage: 'done', position: 1, archived_at: null },
+    { id: 2, stage: ARCHIVED, position: 1, archived_at: '2026-12-01T10:00:00Z' },
+    { id: 3, stage: ARCHIVED, position: 2, archived_at: '2026-12-03T10:00:00Z' },
+    { id: 4, stage: ARCHIVED, position: 3, archived_at: '2026-12-01T10:00:00Z' },
+    { id: 5, stage: 'todo', position: 1, archived_at: null },
+  ]
+
+  it('leaves the archived cards off the board', () => {
+    expect(onBoard(withArchive).map((c) => c.id)).toEqual([1, 5])
+  })
+
+  it('lists only the archived cards, newest archive time first, the higher id first at the same time', () => {
+    expect(archivedCards(withArchive).map((c) => c.id)).toEqual([3, 4, 2])
+    expect(archivedCards(onBoard(withArchive))).toEqual([])
   })
 })

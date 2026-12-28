@@ -4,6 +4,21 @@ interface Placed {
   position: number
 }
 
+/** The place of an archived ticket: a stage value outside the five board stages, so on no column. */
+export const ARCHIVED = 'archived'
+
+/** The cards on the board: every card that is not archived. */
+export function onBoard<T extends Placed>(cards: T[]): T[] {
+  return cards.filter((c) => c.stage !== ARCHIVED)
+}
+
+/** The archived cards, the most recently archived first; the higher id first at the same time. */
+export function archivedCards<T extends Placed & { archived_at: string | null }>(cards: T[]): T[] {
+  return cards
+    .filter((c) => c.stage === ARCHIVED)
+    .sort((a, b) => (b.archived_at ?? '').localeCompare(a.archived_at ?? '') || b.id - a.id)
+}
+
 /** The cards of one stage in board order: by position, then by id. */
 export function cardsOf<T extends Placed>(cards: T[], stage: string): T[] {
   return cards.filter((c) => c.stage === stage).sort((a, b) => a.position - b.position || a.id - b.id)

@@ -16,6 +16,7 @@ MODELS = ["fable", "opus", "sonnet", "haiku"]  # aliases the `claude` CLI accept
 DEFAULT_MODEL = "opus"
 DEFAULT_MEMORY_FLUSH_MODEL = "opus"  # the model of the memory flush session until Pablo picks another in Settings
 DEFAULT_PORT = 8787
+DEFAULT_ARCHIVE_CHECK_S = 600.0  # how often the app looks for tickets a week in Done
 
 # Folders of the app's own code that an AI user's session may not write: a change to AgentHub
 # goes through a harness run in a worktree. `private/` and `data/` stay writable.
@@ -31,6 +32,7 @@ class Config:
     claude_bin: str = "claude"
     gh_bin: str = "gh"
     models: list[str] = field(default_factory=lambda: list(MODELS))
+    archive_check_s: float = DEFAULT_ARCHIVE_CHECK_S
 
     @classmethod
     def from_env(cls, port: int | None = None) -> "Config":
@@ -41,6 +43,7 @@ class Config:
             port=port or int(env.get("AGENTHUB_PORT") or DEFAULT_PORT),
             claude_bin=env.get("AGENTHUB_CLAUDE_BIN") or "claude",
             gh_bin=env.get("AGENTHUB_GH_BIN") or "gh",
+            archive_check_s=float(env.get("AGENTHUB_ARCHIVE_CHECK_S") or DEFAULT_ARCHIVE_CHECK_S),
         )
 
     @property
